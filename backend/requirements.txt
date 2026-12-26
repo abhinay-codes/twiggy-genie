@@ -1,0 +1,13 @@
+fastapi
+uvicorn
+sqlalchemy
+alembic
+psycopg
+pydantic-settings
+python-jose
+passlib
+pytest
+httpx
+mcp
+langgraph
+google-genai

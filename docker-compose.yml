@@ -1,0 +1,3 @@
+# Planned Docker Compose configuration for Twiggy Genie.
+# Phase 1 placeholder only: no services, networks, or volumes are defined yet.
+# Future phases will define local orchestration (e.g., PostgreSQL, backend, web).
