@@ -61,3 +61,6 @@ dist/
 *.egg-info/
 *.egg
 .eggs/
+
+# Local challenge dataset - redistribution rights not established
+/dataset/raw/

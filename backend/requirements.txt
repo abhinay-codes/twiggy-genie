@@ -1,13 +1,15 @@
-fastapi
-uvicorn
-sqlalchemy
-alembic
-psycopg
-pydantic-settings
-python-jose
-passlib
-pytest
-httpx
-mcp
-langgraph
-google-genai
+# Phase 2.5 — Backend & Database Foundation (Python 3.13 verified pins)
+fastapi==0.136.3
+uvicorn[standard]==0.48.0
+SQLAlchemy==2.0.59
+psycopg[binary]==3.3.11
+alembic==1.20.1
+pydantic-settings==2.14.2
+pytest==9.1.1
+httpx==0.28.1
+pwdlib[argon2]==0.4.2
+
+# Planned for later phases (not installed or implemented in Phase 2.5):
+# mcp
+# langgraph
+# google-genai
