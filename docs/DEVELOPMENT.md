@@ -1,7 +1,6 @@
 # Twiggy Genie – Development Guide & Conventions
 
-**Status:** Phase 2.5 – Database Foundation implemented (SQLAlchemy 2.x models, Alembic initial migration, Docker PostgreSQL setup, idempotent dataset seed script, `/health` and `/ready` probes, and Pytest suite). Authentication APIs, commerce services, MCP tools, Genie agent, frontend, and evaluation framework are not implemented yet.
-
+**Status:** Phase 4 – Backend REST APIs, Commerce Workflows, Security Hardening, Order Lifecycle State Machine, and Service-Layer Verification implemented and tested. MCP server, Genie LangGraph agent, Next.js frontend, payment integration, and evaluation framework are not implemented yet.
 ---
 
 ## 1. Windows PowerShell Setup & Runbook (Phase 2.5)
@@ -32,6 +31,7 @@ Edit `backend/.env` and replace placeholder passwords (never commit `.env`):
 - `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT`
 - `DATABASE_URL` (must match the PostgreSQL values above)
 - `TEST_DATABASE_URL` (must point to a dedicated database whose name ends with `_test`)
+- `ENABLE_ORDER_SIMULATOR=true` *(optional local-only flag; defaults to `false`; enables `POST /api/orders/{order_id}/simulate-next` strictly for `eval_user` tokens)*
 
 ### 1.3 Start PostgreSQL (Docker Compose)
 
@@ -170,4 +170,46 @@ Common types: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`.
 
 - Complete only the scope of the active phase.
 - Update documentation as real modules are added.
-- Verify tests, migrations, and Git diffs before approving the next phase.
+## 7. Domain Exception Conventions
+
+- Raise service errors inheriting from `app.core.exceptions.DomainError` with a specific uppercase `code` and JSON-serializable `details` (never include plaintext tokens, passwords, or hashes).
+- Keep REST routers translating domain exceptions into HTTP responses without altering existing status codes or exposing stack traces.
+- Future MCP tools and LangGraph nodes should inspect `exc.code` and `exc.details` rather than parsing exception strings.
+
+## 8. Caller Identity & Authorization Rules
+
+- **User-facing service APIs must require explicit caller identity** (`actor_user_id`, `user_id`, or `AuthenticatedUser`) with no optional `None` defaults.
+- **Internal-only bypasses must be prefixed `internal_`** (`internal_get_profile`, `internal_advance_order_status`) and never called from REST handlers, MCP tools, or agent nodes on behalf of a user.
+- **MCP & LangGraph:** Derive caller identity strictly from the verified bearer token / session context. Never pass an agent-generated or untrusted `user_id` as proof of authorization.
+
+## 9. Shared Utility Locations & Conventions
+
+- **`backend/app/core/utils.py`** (must never import services, repositories, APIs, or web frameworks):
+  - `to_utc(dt)` — Normalize aware/naive datetimes to UTC (`None` passes through).
+  - `quantize_money(value)` — Quantize `Decimal` to 2 decimal places with `ROUND_HALF_UP`.
+  - `normalize_optional_text(value)` — Strip whitespace and convert blank strings to `None`.
+- **`backend/app/repositories/common.py`** (may import ORM models; must never import services, APIs, or web frameworks):
+  - `escape_like_pattern(term)` — Escape `\`, `%`, and `_` for literal SQL `LIKE`/`ILIKE` queries.
+  - `load_dish_allergens_map(session, dish_ids)` — Batch-load sorted canonical allergen codes in one query (no N+1).
+  - `get_valid_allergen_codes(session, codes)` — Validate allergen codes against the canonical `allergens` table (reused by both `profile_service` and `dish_service.get_restaurant_menu()`, which raises `UnknownAllergenError` / `400` on unknown `exclude_allergen` values).
+- Reuse these canonical modules rather than redefining helpers locally.
+
+## 10. Authentication Transaction & Throttling Semantics
+
+- `TOKEN_LAST_USED_THROTTLE = timedelta(minutes=5)` in `app/services/auth_service.py`.
+- Bearer token validation (`hash`, `revoked_at`, `expires_at`, `user.is_active`) runs fresh against PostgreSQL on **every** request using `populate_existing=True` (never trusts stale ORM cache; never extends `expires_at`).
+- `last_used_at` is updated **only** when `NULL` or `>= 5 minutes` stale, via an atomic conditional `UPDATE` checking `revoked_at IS NULL AND expires_at > used_at`.
+- Requests inside the throttle window perform **zero** writes, flushes, or commits.
+- When a throttled update is due and the caller session already has pending ORM work (`new`/`dirty`/`deleted`) or `commit_on_touch=False`, the update runs in a savepoint (`begin_nested()`) without committing the caller's unrelated work.
+- Concurrent authentication and revocation are serialized cleanly: if revocation commits first, the conditional `UPDATE` affects 0 rows, fresh re-read detects `revoked_at IS NOT NULL`, and authentication is rejected with `TOKEN_REVOKED`.
+
+## 11. Service Contracts & Calling Services Without FastAPI (Phase 4.4.6)
+
+All services in `backend/app/services/` have **zero FastAPI/Starlette imports** and return typed Pydantic v2 models (or `AuthenticatedUser`). Future MCP tools and LangGraph nodes can invoke them directly with a SQLAlchemy `Session` from `app.core.database.get_session_factory()`:
+
+- **Public read-only (no caller identity required):** `restaurant_service.list_restaurants`, `restaurant_service.get_restaurant_detail`, `dish_service.get_restaurant_menu`, `dish_service.get_dish_detail`.
+- **User-scoped (mandatory caller identity):** `profile_service.get_profile/update_profile` (`actor_user_id`), `cart_service.get_cart/add_item/update_item_quantity/remove_item/clear_cart` (`user_id`), `order_service.create_preview/place_order/list_orders/get_order/track_order/cancel_order/advance_order_status` (`user_id`), `order_service.simulate_next_order_status` (`actor: AuthenticatedUser`), `auth_service.revoke_current_token` (`auth_user: AuthenticatedUser`).
+- **Internal-only (never expose externally):** `profile_service.internal_get_profile`, `order_service.internal_advance_order_status`.
+- **Transaction composition:** Repositories never commit/rollback. Mutation services commit internally as single-use-case transactions, except `profile_service.provision_eval_user_profile` (flush-only for atomic composition inside `auth_service.issue_eval_token`) and `auth_service.authenticate_bearer_token` (zero writes inside the 5-min throttle window; savepoint-isolated when caller has pending ORM work or `commit_on_touch=False`).
+- **Concurrent brand-new cart creation:** Two simultaneous first-ever `add_item()` calls for a user with no active cart serialize against PostgreSQL partial unique index `uq_carts_one_active_per_user`; exactly one succeeds and the other cleanly rolls back and raises retryable `CartConflictError` (`CART_CONFLICT`).
+- **Remaining limitations:** `issue_eval_token`/`create_profile`/`update_profile` accept Pydantic request schemas (while other services take keyword args); `POST /api/profiles` remains unauthenticated for compatibility; `high_value_confirmation_token` is statelessly preview-bound (MCP/agent layers must enforce a separate user confirmation turn).

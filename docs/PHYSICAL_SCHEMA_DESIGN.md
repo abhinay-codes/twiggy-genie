@@ -550,6 +550,8 @@ Intended invariants:
   - Automated integration tests in Phase 2.5+ must explicitly verify that removing the final item resets `restaurant_id` to `NULL`.
 
 ### Preview & Replay-Protection Design (`order_previews`)
+- **Option A Cart Pricing Note (Approved in Phase 3.5):** `cart_items` stores **no** `unit_price_snapshot` column. Active cart APIs compute `unit_price`, `line_total`, and `subtotal` dynamically from live `dishes.price` using SQL JOINs and `Decimal`. Immutable price snapshots belong strictly to `order_previews.items_snapshot` and `order_items.unit_price_snapshot`.
+- **Mandatory Phase 3.6 Requirement — Price Drift Revalidation:** Preview creation and order confirmation MUST both revalidate live `dishes.price`. If any dish price changes after preview generation (detected via `cart_hash` mismatch or live price comparison), checkout MUST reject the stale preview and require a new preview and user confirmation rather than silently charging a different amount.
 - **Chosen option:** Dedicated `order_previews` table with hashed opaque token (`token_hash = sha256(plaintext_token)`).
 - **Alternatives rejected:**
   - *Inline columns on `carts`:* Cannot audit multiple previews, harder to prevent concurrent replay atomically, mixes transient checkout quotes with basket state.
@@ -596,7 +598,7 @@ All 11 steps execute inside **one PostgreSQL transaction** with consistent lock 
 
 ## 9. Order & Historical Snapshot Design
 
-- **`orders`:** Links `user_id`, `restaurant_id`, `source_cart_id`, and `preview_id`. Persists `subtotal`, `delivery_fee`, `tax_amount`, `total_amount`, `delivery_address_snapshot`, `eta_minutes_snapshot`, `high_value_confirmed` + timestamp, `status`, and cancellation fields.
+- **`orders`:** Links `user_id`, `restaurant_id`, `source_cart_id`, and `preview_id`. Persists `subtotal`, `delivery_fee`, `tax_amount`, `total_amount`, `delivery_address_snapshot`, `eta_minutes_snapshot`, `high_value_confirmed` + timestamp, `status`, lifecycle timestamps (`preparing_at`, `out_for_delivery_at`, `delivered_at` added as nullable `TIMESTAMPTZ` in Migration `0002` with chronological `CHECK` constraints; historical rows remain valid with `NULL`), and cancellation fields.
 - **`order_items`:** Copies `dish_name_snapshot`, `unit_price_snapshot`, `line_total_snapshot`, `veg_type_snapshot`, `jain_friendly_snapshot`, and `allergens_snapshot` (`JSONB`) at confirmation time.
 - **Catalog-change resilience:** If a restaurant later renames a dish, adjusts prices, edits allergens, closes (`is_open = false`), or deactivates (`is_active = false`), historical receipts remain 100% accurate and readable strictly from `orders` + `order_items` without relying on live `dishes` attributes. `ON DELETE RESTRICT` prevents hard-deleting referenced catalog records.
 

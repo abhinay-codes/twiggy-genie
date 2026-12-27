@@ -103,6 +103,23 @@ class Order(TimestampMixin, Base):
             "high_value_confirmed_at IS NULL OR high_value_confirmed_at >= created_at",
             name="high_value_confirmed_time",
         ),
+        CheckConstraint(
+            "preparing_at IS NULL OR preparing_at >= created_at",
+            name="preparing_time",
+        ),
+        CheckConstraint(
+            "out_for_delivery_at IS NULL OR "
+            "(out_for_delivery_at >= created_at AND "
+            "(preparing_at IS NULL OR out_for_delivery_at >= preparing_at))",
+            name="out_for_delivery_time",
+        ),
+        CheckConstraint(
+            "delivered_at IS NULL OR "
+            "(delivered_at >= created_at AND "
+            "(out_for_delivery_at IS NULL OR delivered_at >= out_for_delivery_at) AND "
+            "(preparing_at IS NULL OR delivered_at >= preparing_at))",
+            name="delivered_time",
+        ),
         Index("idx_orders_user_created", "user_id", text("created_at DESC")),
         Index(
             "idx_orders_restaurant_status",
@@ -138,6 +155,15 @@ class Order(TimestampMixin, Base):
         Boolean, nullable=False, default=False, server_default=text("false")
     )
     high_value_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    preparing_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    out_for_delivery_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    delivered_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

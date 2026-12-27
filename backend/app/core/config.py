@@ -1,5 +1,6 @@
 """Centralized application configuration powered by pydantic-settings."""
 
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -34,6 +35,18 @@ class Settings(BaseSettings):
     db_pool_recycle: int = Field(default=1800, ge=0)
     db_echo: bool = False
 
+    # Checkout & ETA defaults (MVP recommendations from PHYSICAL_SCHEMA_DESIGN.md Section 14)
+    preview_ttl_seconds: int = Field(default=600, ge=60, le=3600)
+    delivery_fee_inr: str = Field(default="0.00")
+    tax_rate: str = Field(default="0.00")
+    eta_road_factor: float = Field(default=1.3, gt=0)
+    eta_avg_speed_kmh: float = Field(default=20.0, gt=0)
+    eta_handoff_minutes: int = Field(default=5, ge=0)
+    eta_default_travel_minutes: int = Field(default=15, ge=1)
+
+    # Guarded deterministic order simulator (disabled by default; eval_user only)
+    enable_order_simulator: bool = False
+
     @field_validator("database_url")
     @classmethod
     def validate_database_url(cls, value: str) -> str:
@@ -41,6 +54,26 @@ class Settings(BaseSettings):
         if not cleaned:
             raise ValueError("DATABASE_URL must not be empty.")
         return cleaned
+
+    @field_validator("delivery_fee_inr", "tax_rate", mode="before")
+    @classmethod
+    def validate_non_negative_decimal_str(cls, value: object, info) -> str:
+        if isinstance(value, bool):
+            raise ValueError(f"{info.field_name} must be a non-negative decimal value.")
+        raw = str(value).strip()
+        if not raw:
+            raise ValueError(f"{info.field_name} must not be empty.")
+        try:
+            dec = Decimal(raw)
+        except InvalidOperation as exc:
+            raise ValueError(
+                f"{info.field_name} must be a valid decimal value."
+            ) from exc
+        if not dec.is_finite() or dec < Decimal("0"):
+            raise ValueError(
+                f"{info.field_name} must be a finite non-negative decimal value."
+            )
+        return raw
 
 
 @lru_cache(maxsize=1)
