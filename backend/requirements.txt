@@ -8,8 +8,8 @@ pydantic-settings==2.14.2
 pytest==9.1.1
 httpx==0.28.1
 pwdlib[argon2]==0.4.2
+mcp==2.4.1
 
-# Planned for later phases (not installed or implemented in Phase 2.5):
-# mcp
+# Planned for later phases (not installed or implemented yet):
 # langgraph
 # google-genai

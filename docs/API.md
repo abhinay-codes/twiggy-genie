@@ -1,6 +1,6 @@
 # Twiggy Genie – REST API Reference
 
-**Status:** PPhase 4 – Backend REST APIs implemented and verified
+**Status:** Phase 5.3 – Backend REST APIs, remote MCP server (`/mcp`), and all eight commerce MCP tools (4 read + 4 write) implemented and verified. Genie LangGraph agent is added in Phase 6.
 
 All APIs follow the layered architecture: `API (app/api/) → Service (app/services/) → Repository (app/repositories/) → SQLAlchemy Models (app/models/)`. Services are HTTP-agnostic and will be reused by future MCP tools and the Genie agent.
 
@@ -150,3 +150,37 @@ Future MCP tools and LangGraph nodes should branch strictly on `exc.code` (never
   - All `cart_service.*`, `order_service.*` (`create_preview`, `place_order`, `list_orders`, `get_order`, `track_order`, `cancel_order`), and `auth_service.revoke_current_token` operations require explicit caller identity.
 - **Internal-only functions:** `profile_service.internal_get_profile()` and `order_service.internal_advance_order_status()` bypass user ownership checks and are strictly reserved for trusted backend system workers — **never** expose them to REST routes, MCP tools, or agent nodes.
 - **MCP / LangGraph guidance:** Always propagate verified caller identity from the authenticated request/session context. Never trust an LLM- or client-supplied `user_id` as authorization evidence.
+
+---
+
+## 8. Remote MCP Endpoint (Phases 5.1–5.3)
+
+| Method & Path | Auth | Protocol | Description |
+| --- | --- | --- | --- |
+| `POST /mcp`, `GET /mcp`, `DELETE /mcp` | Bearer | MCP Streamable HTTP (`mcp==2.4.1`) | Authenticated remote MCP endpoint (`serverInfo.name: "twiggy-genie"`). Supports `initialize`, capability negotiation, `tools/list`, `tools/call`, `resources/list`, `prompts/list`, and stateful session lifecycle (`Mcp-Session-Id`). Registers all **eight** commerce tools below. |
+
+### Registered MCP Tools (Phases 5.2–5.3)
+
+All eight tools require an authenticated MCP session (fail closed with `AUTHENTICATION_FAILED` if context is absent), reuse existing `app/services/` methods directly, expose typed JSON `inputSchema` and `outputSchema` (`structured_content`), never accept `user_id` or fake confirmation booleans, and return `ToolError` JSON payloads `{"code", "message", "details"}` on expected domain failures (never leaking SQLAlchemy errors or tracebacks).
+
+| Tool Name | Service Reused | Annotations (`read_only` / `destructive` / `idempotent`) | Key Inputs | Structured Output |
+| --- | --- | --- | --- | --- |
+| `search_restaurants` | `restaurant_service.list_restaurants` | `true` / `false` / `true` | `city?`, `cuisine?`, `is_open?`, `min_rating?` (`0–5`), `price_band?` (`1–4`), `q?`, `sort_by`, `sort_order`, `limit` (`1–100`), `offset` | `RestaurantListResponse` |
+| `get_menu` | `dish_service.get_restaurant_menu` | `true` / `false` / `true` | `restaurant_id`, `veg_type?`, `jain_friendly?`, `min_spice?`/`max_spice?` (`0–5`), `exclude_allergen?`, `min_price?`/`max_price?`, `q?`, `sort_by`, `sort_order`, `limit`, `offset` | `MenuListResponse` |
+| `view_cart` | `cart_service.get_cart` | `true` / `false` / `true` | None | `CartResponse` |
+| `track_order` | `order_service.track_order` | `true` / `false` / `true` | `order_id` (`UUID`) | `OrderTrackingResponse` |
+| `add_to_cart` | `cart_service.add_item` | `false` / `false` / `false` | `dish_id`, `quantity` (`1–100`), `expected_version?` (`>=1`) | `CartResponse` |
+| `preview_order` | `order_service.create_preview` | `false` / `false` / `false` | `delivery_address?` (one-time override) | `CheckoutPreviewResponse` |
+| `place_order` | `order_service.place_order` | `false` / `true` / `false` | `preview_id` (`UUID`), `confirmation_token`, `high_value_confirmation_token?` | `OrderResponse` |
+| `cancel_order` | `order_service.cancel_order` | `false` / `true` / `true` | `order_id` (`UUID`), `reason?` | `OrderResponse` |
+
+- **Public catalog vs. user-specific data:** On REST, `/api/restaurants` and `/api/restaurants/{id}/menu` are public; on MCP (`/mcp`), **all eight tools** require a valid bearer token under the Phase 5.1 authentication policy. All user-scoped tools derive caller identity strictly from `ctx.user_id` and enforce ownership (`ORDER_NOT_FOUND` / `PREVIEW_NOT_FOUND` on cross-user IDs).
+- **High-value confirmation limitation (Phase 6 responsibility):** `place_order` requires the preview-bound HMAC-SHA256 `high_value_confirmation_token` strictly when `total_amount > 2000.00 INR` (exact `2000.00` passes without it). Client/LLM-supplied booleans such as `user_confirmed=true` are not accepted. Failed validation rolls back the preview claim (`consumed_at` stays `NULL`). Enforcing a separate human confirmation turn before supplying `high_value_confirmation_token` belongs to the trusted Phase 6 LangGraph/agent layer.
+- **Jain vs. allergen note:** `jain_friendly=true` does **not** imply allergen-free; pass `exclude_allergen` explicitly when needed. Unknown allergen codes fail with `UNKNOWN_ALLERGEN`.
+- **Error codes:** Preserves all `DomainError` codes (`AUTHENTICATION_FAILED`, `RESTAURANT_NOT_FOUND`, `DISH_NOT_FOUND`, `UNKNOWN_ALLERGEN`, `RESTAURANT_CLOSED`, `RESTAURANT_INACTIVE`, `DIET_VIOLATION`, `ALLERGEN_VIOLATION`, `CROSS_RESTAURANT_CART`, `QUANTITY_LIMIT_EXCEEDED`, `CART_VERSION_CONFLICT`, `EMPTY_CART`, `ORDER_RESTAURANT_UNAVAILABLE`, `ORDER_DISH_UNAVAILABLE`, `PREVIEW_NOT_FOUND`, `PREVIEW_EXPIRED`, `PREVIEW_ALREADY_USED`, `PRICE_DRIFT`, `HIGH_VALUE_CONFIRMATION_REQUIRED`, `ORDER_NOT_FOUND`, `INVALID_ORDER_TRANSITION`), maps service `ValueError` bounds/blank checks to `INVALID_ARGUMENT`, and maps DB outages to `DATABASE_UNAVAILABLE`. Unexpected internal exceptions propagate as generic `UnexpectedToolError` with server-side logging only.
+
+- **Authentication:** Requires the exact same `Authorization: Bearer <token>` header validated via `auth_service.authenticate_bearer_token()`. Missing, malformed, duplicated, invalid, expired, revoked, or inactive-user tokens return `401` with `WWW-Authenticate: Bearer` and a generic JSON error (`{"error": "invalid_token", "error_description": "Invalid or expired authentication token."}`).
+- **Cross-user session isolation:** Stateful `Mcp-Session-Id` values are bound to the `(token_id, user_id)` principal that created them; reusing another user's session ID returns `404 Session not found`.
+- **No redirect:** Mounted directly at `/mcp` via Starlette `Route` so clients never receive a `307` redirect to `/mcp/`.
+- **DNS rebinding protection:** Loopback hosts (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) and matching `http://` origins are allowed by default; forged `Host` headers are rejected.
+- **REST vs. MCP:** REST serves typed HTTP endpoints (including `POST /api/eval/token` to mint bearer tokens). MCP serves JSON-RPC 2.0 tool/protocol interactions over Streamable HTTP for AI assistants, sharing the exact same auth and backend service layers.
