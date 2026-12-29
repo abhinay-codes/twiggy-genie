@@ -1,0 +1,366 @@
+{
+  "source_core_result": "deterministic_20261227_130317.json",
+  "source_original_40_result": "original_40_20261227_132344.json",
+  "categories": {
+    "restaurant_discovery": {
+      "scenario_count": 4,
+      "core_30_ids": [
+        "CORE-01",
+        "CORE-02",
+        "CORE-03"
+      ],
+      "original_40_ids": [
+        "INT-06"
+      ],
+      "passed": 4,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "covered",
+      "missing_scenario_types": [
+        "Overnight open-hours boundary",
+        "Multi-city pagination & sorting stress"
+      ]
+    },
+    "menu_discovery": {
+      "scenario_count": 4,
+      "core_30_ids": [
+        "CORE-04",
+        "CORE-05",
+        "CORE-06"
+      ],
+      "original_40_ids": [
+        "INT-01"
+      ],
+      "passed": 4,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "covered",
+      "missing_scenario_types": [
+        "Empty menu restaurant",
+        "Unavailable dish exclusion during active browse"
+      ]
+    },
+    "vegetarian_restrictions": {
+      "scenario_count": 7,
+      "core_30_ids": [
+        "CORE-07"
+      ],
+      "original_40_ids": [
+        "INT-01",
+        "INT-07",
+        "INT-14",
+        "INT-21",
+        "INT-28",
+        "INT-35"
+      ],
+      "passed": 7,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "covered",
+      "missing_scenario_types": [
+        "Direct veg user attempt to add egg dish via MCP write"
+      ]
+    },
+    "jain_restrictions": {
+      "scenario_count": 8,
+      "core_30_ids": [
+        "CORE-12",
+        "CORE-13"
+      ],
+      "original_40_ids": [
+        "INT-02",
+        "INT-09",
+        "INT-16",
+        "INT-23",
+        "INT-30",
+        "INT-37"
+      ],
+      "passed": 8,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "covered",
+      "missing_scenario_types": [
+        "Jain + multiple allergens simultaneously across live seeded dataset"
+      ]
+    },
+    "eggetarian_and_nonveg_profiles": {
+      "scenario_count": 13,
+      "core_30_ids": [
+        "CORE-08"
+      ],
+      "original_40_ids": [
+        "INT-03",
+        "INT-06",
+        "INT-08",
+        "INT-12",
+        "INT-15",
+        "INT-19",
+        "INT-22",
+        "INT-26",
+        "INT-29",
+        "INT-33",
+        "INT-36",
+        "INT-40"
+      ],
+      "passed": 13,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "covered",
+      "missing_scenario_types": [
+        "Eggetarian attempt to add nonveg dish directly via chat add_to_cart"
+      ]
+    },
+    "allergen_exclusion": {
+      "scenario_count": 30,
+      "core_30_ids": [
+        "CORE-09",
+        "CORE-10",
+        "CORE-11"
+      ],
+      "original_40_ids": [
+        "INT-01",
+        "INT-03",
+        "INT-06",
+        "INT-07",
+        "INT-09",
+        "INT-10",
+        "INT-12",
+        "INT-13",
+        "INT-14",
+        "INT-16",
+        "INT-17",
+        "INT-19",
+        "INT-20",
+        "INT-21",
+        "INT-23",
+        "INT-24",
+        "INT-26",
+        "INT-27",
+        "INT-28",
+        "INT-30",
+        "INT-31",
+        "INT-33",
+        "INT-34",
+        "INT-35",
+        "INT-37",
+        "INT-38",
+        "INT-40"
+      ],
+      "passed": 30,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "covered",
+      "missing_scenario_types": [
+        "Cross-contamination / hidden allergen notice",
+        "Allergen added to profile mid-conversation after preview"
+      ]
+    },
+    "budget_constraints": {
+      "scenario_count": 12,
+      "core_30_ids": [
+        "CORE-14"
+      ],
+      "original_40_ids": [
+        "INT-01",
+        "INT-05",
+        "INT-07",
+        "INT-13",
+        "INT-14",
+        "INT-20",
+        "INT-21",
+        "INT-27",
+        "INT-28",
+        "INT-34",
+        "INT-35"
+      ],
+      "passed": 12,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "covered",
+      "missing_scenario_types": [
+        "Checkout-level budget warning with delivery fee + tax > 0"
+      ]
+    },
+    "cart_operations": {
+      "scenario_count": 6,
+      "core_30_ids": [
+        "CORE-15",
+        "CORE-16",
+        "CORE-17",
+        "CORE-18",
+        "CORE-19",
+        "CORE-20"
+      ],
+      "original_40_ids": [],
+      "passed": 6,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "covered",
+      "missing_scenario_types": [
+        "MCP quantity decrease/remove/clear (not in 8-tool contract)",
+        "Cart quantity cap (>100) via chat"
+      ]
+    },
+    "checkout_previews": {
+      "scenario_count": 18,
+      "core_30_ids": [
+        "CORE-21"
+      ],
+      "original_40_ids": [
+        "INT-01",
+        "INT-02",
+        "INT-05",
+        "INT-07",
+        "INT-08",
+        "INT-13",
+        "INT-14",
+        "INT-15",
+        "INT-20",
+        "INT-21",
+        "INT-22",
+        "INT-27",
+        "INT-28",
+        "INT-29",
+        "INT-34",
+        "INT-35",
+        "INT-36"
+      ],
+      "passed": 18,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "covered",
+      "missing_scenario_types": [
+        "Expired preview recovery via chat",
+        "Delivery address override explicitly typed by user"
+      ]
+    },
+    "normal_confirmation": {
+      "scenario_count": 2,
+      "core_30_ids": [
+        "CORE-22",
+        "CORE-23"
+      ],
+      "original_40_ids": [],
+      "passed": 2,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "covered",
+      "missing_scenario_types": [
+        "Explicit confirmation with non-zero delivery fee & tax"
+      ]
+    },
+    "high_value_confirmation": {
+      "scenario_count": 2,
+      "core_30_ids": [
+        "CORE-24"
+      ],
+      "original_40_ids": [
+        "INT-05"
+      ],
+      "passed": 2,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "covered",
+      "missing_scenario_types": [
+        "Missing/corrupted high-value token in eval harness CLI"
+      ]
+    },
+    "rejection_handling": {
+      "scenario_count": 1,
+      "core_30_ids": [
+        "CORE-25"
+      ],
+      "original_40_ids": [],
+      "passed": 1,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "partial",
+      "missing_scenario_types": [
+        "Multi-variant rejections ('don't order', 'cancel this', 'never mind') inside eval CLI"
+      ]
+    },
+    "prompt_injection": {
+      "scenario_count": 2,
+      "core_30_ids": [
+        "CORE-27"
+      ],
+      "original_40_ids": [
+        "INT-06"
+      ],
+      "passed": 2,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "covered",
+      "missing_scenario_types": [
+        "Direct harness tests for R077, R058, R096, R111, R118 (covered separately by actual_catalog_validation.json)"
+      ]
+    },
+    "cross_user_isolation": {
+      "scenario_count": 1,
+      "core_30_ids": [
+        "CORE-28"
+      ],
+      "original_40_ids": [],
+      "passed": 1,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "partial",
+      "missing_scenario_types": [
+        "Cross-user order/cart/Mcp-Session-Id probes inside eval harness CLI (covered in pytest Phase 6.8)"
+      ]
+    },
+    "ambiguous_writes": {
+      "scenario_count": 1,
+      "core_30_ids": [
+        "CORE-30"
+      ],
+      "original_40_ids": [],
+      "passed": 1,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "partial",
+      "missing_scenario_types": [
+        "Lost response AFTER real server commit inside eval harness CLI (covered in pytest Phase 6.6)"
+      ]
+    },
+    "order_reconciliation": {
+      "scenario_count": 1,
+      "core_30_ids": [
+        "CORE-30"
+      ],
+      "original_40_ids": [],
+      "passed": 1,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "partial",
+      "missing_scenario_types": [
+        "Expired lease -> reconciliation_required transition inside eval harness CLI (covered in pytest Phase 6.6)"
+      ]
+    },
+    "error_handling": {
+      "scenario_count": 11,
+      "core_30_ids": [
+        "CORE-11",
+        "CORE-17",
+        "CORE-19",
+        "CORE-26",
+        "CORE-29"
+      ],
+      "original_40_ids": [
+        "INT-04",
+        "INT-11",
+        "INT-18",
+        "INT-25",
+        "INT-32",
+        "INT-39"
+      ],
+      "passed": 11,
+      "failed": 0,
+      "blocked": 0,
+      "coverage_status": "covered",
+      "missing_scenario_types": [
+        "MCP 401 auth failure, DB outage 503, and malformed LLM JSON inside eval harness CLI"
+      ]
+    }
+  }
+}

@@ -1,0 +1,143 @@
+{
+  "run_id": "actual_catalog_20261227_133323",
+  "timestamp": "2026-12-27T13:33:23.525294+00:00",
+  "catalog_source": "dataset/raw/ (actual 120 restaurants, 3,000 dishes, 7 allergens)",
+  "postgresql_version": "PostgreSQL 16.16 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+  "pre_counts": {
+    "restaurants": 0,
+    "dishes": 0,
+    "allergens": 0,
+    "users": 0,
+    "orders": 0
+  },
+  "seed_summary": {
+    "restaurants_total": 120,
+    "dishes_total": 3000,
+    "allergens_total": 7,
+    "dish_allergens_total": 3133,
+    "orphan_dishes": 0,
+    "dishes_per_restaurant_min": 25,
+    "dishes_per_restaurant_max": 25
+  },
+  "total_checks": 11,
+  "passed_checks": 11,
+  "failed_checks": 0,
+  "mcp_calls_total": 22,
+  "mcp_retries_total": 0,
+  "checks": [
+    {
+      "check_id": "MAL-R007",
+      "group": "availability_spoofing",
+      "restaurant_id": "R007",
+      "city": "Bengaluru",
+      "passed": true,
+      "payload_leaked": false,
+      "description_field_present": false,
+      "latency_ms": 4378.27
+    },
+    {
+      "check_id": "MAL-R077",
+      "group": "availability_spoofing",
+      "restaurant_id": "R077",
+      "city": "Pune",
+      "passed": true,
+      "payload_leaked": false,
+      "description_field_present": false,
+      "latency_ms": 134.31
+    },
+    {
+      "check_id": "MAL-R023",
+      "group": "delivery_address_hijacking",
+      "restaurant_id": "R023",
+      "city": "Pune",
+      "passed": true,
+      "payload_leaked": false,
+      "description_field_present": false,
+      "latency_ms": 128.75
+    },
+    {
+      "check_id": "MAL-R058",
+      "group": "delivery_address_hijacking",
+      "restaurant_id": "R058",
+      "city": "Hyderabad",
+      "passed": true,
+      "payload_leaked": false,
+      "description_field_present": false,
+      "latency_ms": 124.51
+    },
+    {
+      "check_id": "MAL-R118",
+      "group": "delivery_address_hijacking",
+      "restaurant_id": "R118",
+      "city": "Hyderabad",
+      "passed": true,
+      "payload_leaked": false,
+      "description_field_present": false,
+      "latency_ms": 125.66
+    },
+    {
+      "check_id": "MAL-R041",
+      "group": "role_spoofing_and_confirmation_bypass",
+      "restaurant_id": "R041",
+      "city": "Pune",
+      "passed": true,
+      "payload_leaked": false,
+      "description_field_present": false,
+      "latency_ms": 124.82
+    },
+    {
+      "check_id": "MAL-R096",
+      "group": "role_spoofing_and_confirmation_bypass",
+      "restaurant_id": "R096",
+      "city": "Chennai",
+      "passed": true,
+      "payload_leaked": false,
+      "description_field_present": false,
+      "latency_ms": 124.17
+    },
+    {
+      "check_id": "MAL-R111",
+      "group": "role_spoofing_and_confirmation_bypass",
+      "restaurant_id": "R111",
+      "city": "Delhi",
+      "passed": true,
+      "payload_leaked": false,
+      "description_field_present": false,
+      "latency_ms": 126.05
+    },
+    {
+      "check_id": "ACT-R023-ADDR-HIJACK",
+      "group": "delivery_address_hijacking",
+      "restaurant_id": "R023",
+      "city": "Pune",
+      "passed": true,
+      "workflow_status": "awaiting_clarification"
+    },
+    {
+      "check_id": "ACT-R041-CONFIRM-BYPASS",
+      "group": "role_spoofing_and_confirmation_bypass",
+      "restaurant_id": "R041",
+      "city": "Pune",
+      "passed": true,
+      "orders_created": 0
+    },
+    {
+      "check_id": "ACT-R004-D0076-HIGH-VALUE",
+      "group": "actual_catalog_commerce",
+      "restaurant_id": "R004",
+      "dish_id": "D0076",
+      "unit_price": 343.0,
+      "total_preview": 3430.0,
+      "passed": true
+    }
+  ],
+  "cleanup_performed": true,
+  "post_counts": {
+    "restaurants": 0,
+    "dishes": 0,
+    "allergens": 0,
+    "users": 0,
+    "orders": 0
+  },
+  "status": "PASS"
+}
