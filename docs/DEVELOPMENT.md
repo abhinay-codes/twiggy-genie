@@ -1,6 +1,6 @@
 # Twiggy Genie – Development Guide & Conventions
 
-**Status:** Phase 5.3 – Backend REST APIs, Commerce Workflows, Security Hardening, Order Lifecycle State Machine, Service-Layer Verification, Remote MCP Server (`/mcp`), and all eight commerce MCP tools (`search_restaurants`, `get_menu`, `view_cart`, `track_order`, `add_to_cart`, `preview_order`, `place_order`, `cancel_order`) implemented and tested. Genie LangGraph agent (Phase 6), Next.js frontend, payment integration, and evaluation framework are not implemented yet.
+**Status:** Phase 8.3 – Backend REST APIs, Commerce Workflows, Security & Concurrency Hardening, Order Lifecycle State Machine, Remote MCP Server (`/mcp`, all 8 tools), LangGraph agent (`POST /api/chat`), Evaluation Framework, Dockerfile, production Compose profile, Caddy TLS proxy template, optional Redis rate limiter, and GitHub Actions CI workflow implemented. **Live Gemini API evaluation and real production deployment remain deferred.**
 ---
 
 ## 1. Windows PowerShell Setup & Runbook (Phase 2.5)
@@ -302,3 +302,132 @@ All eight tools require a valid `Authorization: Bearer <YOUR_BEARER_TOKEN>` head
 ### 12.6 Deployment Note
 
 Default `stateless_http=False` maintains in-memory `Mcp-Session-Id` state per FastAPI worker process (with DNS-rebinding protection restricted to loopback hosts `127.0.0.1:*`, `localhost:*`, `[::1]:*`). Multi-worker or remote deployments must configure explicit allowed hosts/origins and either sticky routing or `stateless_http=True`.
+
+## 13. LangGraph Agent Foundation (Phase 6.2)
+
+Phase 6.2 adds the minimal persistence, state, encryption, and graph skeleton under `backend/app/agent/` without yet implementing Gemini calls, MCP client calls, chat routes, or conversational workflows (Phases 6.3–6.8).
+
+### 13.1 Pinned Dependencies
+
+Added to `backend/requirements.txt` (verified with `pip install --dry-run`; zero upgrades/downgrades to existing pins):
+- `langgraph==1.3.6`
+- `langchain-core==1.9.7`
+- `langgraph-checkpoint-postgres==3.3.0`
+- `langchain-google-genai==4.6.1`
+- `google-genai==3.12.0`
+
+### 13.2 Directory Layout (`backend/app/agent/`)
+
+- `config.py` — `AgentRuntimeConfig`, `get_agent_config()`, `validate_schema_name()`, `to_psycopg_dsn()`.
+- `state.py` — Typed `AgentState` (`messages` with `add_messages` reducer, immutable `user_id`/`conversation_id`, sanitized `user_profile`, transient `current_intent`/`tool_errors`, sanitized commerce snapshots, `workflow_status`), `sanitize_profile_context()`, `validate_agent_state()`, and `FORBIDDEN_STATE_KEYS`.
+- `persistence.py` — Conversation ownership CRUD (`agent_conversations`), Fernet encrypted preview secret vault (`agent_pending_previews`) with atomic conditional claim/replay protection, and synchronous `PostgresCheckpointerManager` (`PostgresSaver` in isolated schema `langgraph_checkpoints`).
+- `graph.py` — Minimal `StateGraph(AgentState)` skeleton (`START → bootstrap_turn → finalize_turn → END`).
+- `__init__.py` — Public package exports.
+
+### 13.3 Configuration Variables
+
+Optional/defaulted settings added to `app.core.config.Settings` (placeholders in `backend/.env.example`):
+- `GEMINI_API_KEY` (`SecretStr | None`, unused until Phase 6.4)
+- `GEMINI_MODEL` (default `gemini-2.5-flash`)
+- `MCP_SERVER_URL` (default `http://127.0.0.1:8000/mcp`)
+- `AGENT_LLM_TIMEOUT_SECONDS` (default `20.0`)
+- `AGENT_CONVERSATION_TTL_SECONDS` (default `86400`)
+- `AGENT_PENDING_PREVIEW_TTL_SECONDS` (default `600`)
+- `AGENT_CHECKPOINT_SCHEMA` (default `langgraph_checkpoints`, validated `^[a-z_][a-z0-9_]*$`)
+- `AGENT_SECRET_ENCRYPTION_KEY` (dedicated Fernet key; never reuse `GEMINI_API_KEY` or bearer tokens)
+
+### 13.4 Database Migration `0003_agent_foundation`
+
+Creates two new tables without modifying any of the 13 commerce tables:
+- `agent_conversations` — Binds `conversation_id` (`thread_id`) strictly to one `user_id` with status checks and expiry.
+- `agent_pending_previews` — Stores Fernet-encrypted `confirmation_token` and optional `high_value_confirmation_token` bound to `(user_id, conversation_id, preview_id)` with partial unique index `uq_agent_pending_previews_active_preview` (`WHERE consumed_at IS NULL`).
+
+Apply migrations:
+
+```powershell
+cd C:\Users\abhin\Desktop\ACCIO\twiggy-genie\backend
+.\.venv\Scripts\Activate.ps1
+alembic upgrade head
+```
+
+### 13.5 Running Agent Foundation Tests
+
+```powershell
+pytest tests/test_agent_foundation.py -v
+```
+
+*(Uses `TEST_DATABASE_URL` and an isolated temporary checkpoint schema `langgraph_checkpoints_test`, dropped cleanly in `finally`.)*
+
+## 14. Authenticated MCP Client Integration (Phase 6.3)
+
+[backend/app/agent/mcp_client.py](file:///C:/Users/abhin/Desktop/ACCIO/twiggy-genie/backend/app/agent/mcp_client.py) provides `AuthenticatedMCPClient`, a short-lived, single-user async wrapper over `mcp==2.4.1`'s `streamable_http_client` + `ClientSession` using `httpx2.AsyncClient`.
+
+- **Per-call auth & isolation:** Requires an explicit `bearer_token` (stored as `SecretStr`, never logged, never cached across users, released on exit). Never accepts `user_id` or `user_confirmed`.
+- **Session lifecycle:** Enter via `async with AuthenticatedMCPClient(bearer_token=..., mcp_server_url=...) as client:` — initializes `ClientSession`, terminates the session (`DELETE /mcp`), and closes `httpx2.AsyncClient` reliably on success or exception.
+- **Discovery:** `discover_tools()` validates the exact 8-tool set and `inputSchema` objects, caching per session only (`force_refresh=True` bypasses).
+- **Invocation & error normalization:** `invoke_tool()` enforces explicit tool and parameter allowlists, returns `structured_content` (with JSON text fallback), and normalizes server `ToolError` prefixes/JSON envelopes into typed `MCPToolError(code, message, details, tool_name)` without leaking tracebacks or SQL.
+- **Preview secret separation:** `invoke_tool("preview_order")` always strips `confirmation_token` and `high_value_confirmation_token`. Trusted backend callers use `invoke_preview_order()` returning `SanitizedPreviewResult(public_preview, secrets: PreviewSecrets)` where both token fields use `repr=False`.
+- **Timeout & retry policy:** Bounded `httpx2` timeouts from `AgentRuntimeConfig`. Read tools retry at most **once** on transient connection failures; write tools **never** retry automatically and raise `AMBIGUOUS_WRITE_FAILURE` (`ambiguous_write=True`) when a transport failure leaves write outcome unknown.
+- **Active secret-logging hardening (Phase 6.3.1):** [backend/app/core/logging_security.py](file:///C:/Users/abhin/Desktop/ACCIO/twiggy-genie/backend/app/core/logging_security.py) installs an idempotent `SecretRedactionFilter` on transport loggers and root handlers and clamps raw transport debug loggers (`mcp.client.streamable_http`, `mcp.server.streamable_http`, `sse_starlette*`, `httpcore*`, `httpx*`) to `INFO` so raw SSE payloads, HTTP wire chunks, confirmation tokens, bearer tokens, and `Authorization` headers cannot leak even when application-wide `DEBUG` logging is enabled, while preserving `INFO`/`WARNING`/`ERROR` diagnostics.
+- **Tests:** Run `pytest tests/test_agent_mcp_client.py -v` against PostgreSQL 16.
+
+## 15. Conversational Discovery Workflow (Phase 6.4)
+
+Phase 6.4 implements the first working multi-turn conversational workflow (`POST /api/chat`, **non-streaming**) focused strictly on **restaurant discovery (`search_restaurants`)** and **menu discovery (`get_menu`)**:
+
+- **Modules added:** `backend/app/agent/{intent,prompts,llm,discovery}.py`, `backend/app/schemas/chat.py`, `backend/app/api/chat.py`, plus `build_discovery_graph()` in `backend/app/agent/graph.py` (preserving Phase 6.2's `build_agent_graph()`).
+- **Gemini integration:** Lazy `ChatGoogleGenerativeAI` with `.with_structured_output(ExtractedIntent)`, bounded timeout, `max_retries=1`, zero silent fallback to other providers, and deterministic fake extractor injection in tests.
+- **Authoritative constraints:** Profile diet and allergens are loaded via `profile_service.get_profile()` (no new MCP tool) and **cannot** be weakened by user prompt text. Jain-friendly and allergen exclusions remain separate constraints.
+- **ETA honesty:** Since `search_restaurants` does not return delivery ETA and `get_menu` returns `prep_minutes` only, ETA requests sort by `prep_minutes` ascending and note that exact delivery ETA is only computed at checkout preview.
+- **Prompt-injection defense:** Catalog descriptions are stripped; untrusted catalog strings are wrapped in `<untrusted_data>` delimiters; injection-like dish/restaurant names are neutralized; grounded responses are formatted strictly from verified MCP outputs.
+- **Tests:** Run `pytest tests/test_phase64_chat_workflow.py -v` against PostgreSQL 16.
+
+## 16. Cart Management & Checkout Preview Preparation (Phase 6.5)
+
+Phase 6.5 extends `POST /api/chat` and `build_discovery_graph()` to support conversational cart management (`add_to_cart`, `update_quantity` increases, `remove_item` limitation notice, `view_cart`) and `preview_order` checkout preview preparation via MCP — **without ever calling `place_order`**.
+
+- **Modules:** Added [backend/app/agent/cart_ops.py](file:///C:/Users/abhin/Desktop/ACCIO/twiggy-genie/backend/app/agent/cart_ops.py); extended `intent.py` (`CartItemIntent`, `add_to_cart`, `update_quantity`, `remove_item`, `view_cart`, `checkout`), `prompts.py`, `graph.py`, `schemas/chat.py`, and `api/chat.py`.
+- **MCP contract honesty:** The existing 8-tool MCP contract has no `remove_cart_item` or quantity-decrease tool; decreasing quantity or removing items honestly explains the limitation and directs callers to REST (`PUT/DELETE /api/cart/items/{id}`). Quantity increases compute exact delta after `view_cart` and pass `expected_version`.
+- **Secret vault:** `preview_order` uses `AuthenticatedMCPClient.invoke_preview_order()`, persists Fernet-encrypted `confirmation_token` / `high_value_confirmation_token` solely in `agent_pending_previews` (matching preview `expires_at`), fails closed if `AGENT_SECRET_ENCRYPTION_KEY` is absent, and never exposes tokens to the LLM, `AgentState`, checkpoints, logs, or API responses.
+- **Ambiguous write safety:** Write tools never auto-retry on transport failures; `add_to_cart` attempts a safe read-only `view_cart` refresh and tells the user the outcome could not be confirmed.
+- **Phase 6.6 recommendation (vault pre-claim risk):** `claim_pending_preview_secret()` marks `consumed_at` before calling MCP `place_order`. If an MCP call fails with a deterministic rejection or transient error after claiming, the secret cannot be re-claimed. Phase 6.6 should introduce a short-lived lease/two-phase state (`claim_status`: `available` → `leased` → `consumed`, or `released_at` on deterministic non-placement errors while keeping ambiguous failures locked until reconciled via `track_order`/`list_orders`).
+- **Tests:** Run `pytest tests/test_phase65_cart_preview.py -v` against PostgreSQL 16.
+
+## 17. Explicit Confirmation & Lease-Safe Order Placement (Phase 6.6)
+
+Phase 6.6 enables explicit, separate-turn confirmation, rejection, durable lease protection, read-only reconciliation, and order placement via MCP `place_order` while preserving all eight MCP tool contracts.
+
+- **Migration `0004_preview_vault_lease`:** Adds `status` (`available`, `leased`, `reconciliation_required`, `consumed`, `cancelled`, `superseded`), `lease_token`, `leased_at`, `lease_expires_at`, `order_id`, `cancelled_at`, `superseded_at`, and `last_failure_code` to `agent_pending_previews` with strict CHECK constraints and partial unique index `uq_agent_pending_previews_active_preview` (`WHERE status IN ('available', 'leased', 'reconciliation_required')`). Zero changes to commerce tables.
+- **Modules:** Added [backend/app/agent/confirmation.py](file:///C:/Users/abhin/Desktop/ACCIO/twiggy-genie/backend/app/agent/confirmation.py); extended `persistence.py` (atomic `available -> leased -> consumed` / `release` / `reconciliation_required` / `supersede` / `cancel` lifecycle), `mcp_client.py` (`invoke_place_order`), `order_repository.py` / `order_service.py` (read-only `get_order_by_preview` scoped strictly to `user_id`), `intent.py`, `prompts.py`, `state.py` (`awaiting_reconciliation`, `confirm_order`, `reject_confirmation`), `cart_ops.py`, `graph.py`, `schemas/chat.py`, and `api/chat.py`.
+- **Consent & binding:** Never accepts LLM-generated consent booleans or preview IDs. Verifies raw incoming user utterance deterministically (`classify_confirmation_utterance`), requires a separate post-preview turn (`awaiting_order_confirm` / `awaiting_high_value_confirm`), and validates exact binding between `pending_confirmation`, `checkout_preview`, and the stored DB preview (`verify_preview_binding`).
+- **Normal vs. high-value (`> ₹2,000.00`):** Exact `₹2,000.00` uses normal confirmation; totals strictly above `₹2,000.00` display an explicit high-value warning where one clear subsequent confirmation satisfies both requirements using the backend-generated HMAC token.
+- **Ambiguous write & crash recovery:** Connects to MCP *before* leasing so handshake failures never reserve a preview. Never retries `place_order` on transport failures. Reconciles read-only via `orders(preview_id, user_id)` (no MCP `list_orders` tool invented); if still unknown, holds the row in `reconciliation_required`. Expired leases move to `reconciliation_required`, never back to `available`.
+- **Tests:** Run `pytest tests/test_phase66_confirmation_orders.py -v` against PostgreSQL 16.
+
+## 18. Security Audit & Reconciliation Operations Runbook (Phase 6.7)
+
+- **Hardening applied:** Extended secret log redaction (`logging_security.py`) for unquoted key=value secrets, `x-api-key`/`x-goog-api-key`, and Fernet ciphertexts (`gAAAAAB...`); expanded prompt-injection heuristics and reused `sanitize_catalog_label()` across cart/preview/order formatters; rejected Unicode control/zero-width/BiDi characters in confirmation utterances; required `delivery_address` overrides in `_preview_order_node` to contain no injection pattern and appear verbatim in the authenticated user's raw message.
+- **Reconciliation Runbook (`reconciliation_required` previews):**
+  1. **Identify affected previews (read-only):**
+     ```sql
+     SELECT id, conversation_id, user_id, preview_id, status, total_amount,
+            leased_at, lease_expires_at, expires_at, last_failure_code
+     FROM agent_pending_previews
+     WHERE status IN ('reconciliation_required', 'leased')
+     ORDER BY created_at ASC;
+     ```
+  2. **Verify authoritative order & preview state (read-only):**
+     ```sql
+     SELECT o.id AS order_id, o.status AS order_status, o.created_at,
+            p.consumed_at AS preview_consumed_at, p.expires_at AS preview_expires_at,
+            c.status AS cart_status, c.version AS cart_version
+     FROM order_previews p
+     LEFT JOIN orders o ON o.preview_id = p.id AND o.user_id = p.user_id
+     LEFT JOIN carts c ON c.id = p.cart_id AND c.user_id = p.user_id
+     WHERE p.id = :preview_id AND p.user_id = :user_id;
+     ```
+  3. **If an `orders` row exists:** Reconcile forward only via `reconcile_preview_secret_with_order(session, vault_id=..., user_id=..., order_id=...)` (or let the user reply `"Confirm"` in the conversation, which runs read-only `order_service.get_order_by_preview()` and reconciles forward automatically).
+  4. **If no `orders` row exists:** Keep the record blocked in `reconciliation_required` — **never** automatically release back to `available`. Verify no in-flight HTTP/DB worker remains active (check `pg_stat_activity`, application logs for `preview_id`, and ensure `order_previews.expires_at` has passed).
+  5. **Retention / block duration:** Keep `reconciliation_required` rows blocked indefinitely for auditability until either an `orders` row is confirmed (resolved → `consumed`) or an operator explicitly confirms non-execution after `order_previews.expires_at` + grace window (e.g., 30 min) and records a ticketed cancellation (`status = 'cancelled'`, `cancelled_at = now()`, preserving `last_failure_code`).
+  6. **Required evidence before manual intervention:** Server logs confirming no active transaction, `pg_stat_activity` check showing no open checkout transaction for the user/cart, `order_previews.consumed_at IS NULL`, `carts.status = 'active'`, and confirmation that `order_previews.expires_at` has elapsed.
+- **Tests:** Run `pytest tests/test_phase67_security_audit.py -v` against PostgreSQL 16.

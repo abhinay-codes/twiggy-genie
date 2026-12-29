@@ -1,73 +1,110 @@
 # Twiggy Genie
 
-**Status:** Phase 4 – Backend REST APIs, commerce workflows, security hardening, order lifecycle simulation, and service-layer verification are complete. MCP server, LangGraph Genie agent, Next.js frontend, payment processing, and evaluation runner are not implemented yet.
+**Status:** Backend implemented through Phase 8.7 (REST APIs, Argon2id auth, account lifecycle, authenticated MCP server, LangGraph Genie agent, observability, and deployment templates). Live PostgreSQL verification of migration `0007_catalog_lower_indexes` and full Batch 2 regression are pending manual run with `TEST_MIGRATION_DATABASE_URL`; Next.js frontend (`apps/web/`), live Gemini evaluation, Redis deployment wiring, and public cloud deployment remain pending.
 
 ## Overview
 
-**Twiggy Genie** is an AI-powered food ordering platform that enables users to discover restaurants, browse menus, manage carts, and place orders through two planned AI interfaces:
+**Twiggy Genie** is an AI-powered food ordering platform that enables users to discover restaurants, browse menus, manage carts, and place orders through two AI interfaces sharing one authoritative FastAPI commerce backend and PostgreSQL database:
 
-1. **External AI assistants** connecting via the **Model Context Protocol (MCP)**.
-2. **Twiggy Genie's own conversational AI agent**, built with LangGraph and Gemini.
-
-Both interfaces will sit on top of the shared FastAPI commerce backend and PostgreSQL database implemented in Phases 2.5–3.7.
+1. **External AI assistants** connecting via the **Model Context Protocol (MCP)** at `/mcp` (Streamable HTTP, `mcp==2.4.1`).
+2. **Twiggy Genie's own conversational AI agent**, built with **LangGraph** and **Google Gemini** (`POST /api/chat`).
 
 ## Problem Being Solved
 
-Traditional food ordering interfaces require manual browsing, filtering, and multi-step cart management. Meanwhile, connecting AI assistants directly to ordering workflows introduces consistency and safety risks if business logic is duplicated or bypassed. Twiggy Genie centralizes all commerce rules, dietary/allergen safety checks, pricing, and checkout validation inside backend services shared by human users and future AI clients.
+Traditional food ordering interfaces require manual browsing, filtering, and multi-step cart management. Meanwhile, connecting AI assistants directly to ordering workflows introduces consistency and safety risks if business logic is duplicated or bypassed. Twiggy Genie centralizes all commerce rules, dietary/allergen safety checks, pricing, high-value confirmation (`> ₹2,000.00`), and checkout validation inside backend services shared by REST, MCP, and LangGraph.
 
 ## Implementation Status
 
-### Implemented (Phases 2.5–3.7)
-- **Database Foundation:** 13 PostgreSQL tables via SQLAlchemy 2.x models, Alembic initial migration, composite FKs, partial unique indexes, and CHECK constraints.
-- **Dataset Seeding:** Idempotent upsert script loading `120` restaurants, `3,000` dishes, and `7` canonical allergens while preserving original IDs (`R001`–`R120`, `D0001`–`D3000`).
-- **System Probes:** `GET /health` and `GET /ready`.
-- **Restaurant, Menu & Dish APIs:** Filtering, safe substring search, allergen exclusions, deterministic sorting, pagination, and aggregated dish counts.
-- **User Profiles:** Profile creation, retrieval, and updates supporting `veg`, `jain`, `eggetarian`, `nonveg`, and independent allergen exclusions.
-- **Authentication:** `POST /api/eval/token` (24h opaque bearer tokens, SHA-256 hashed at rest), `POST /api/auth/revoke` (row-locked), and strict ownership checks on protected routes.
-- **Shopping Cart:** Active cart management with single-restaurant integrity, live `Decimal` pricing (Option A), `carts.version` optimistic concurrency, `SELECT ... FOR UPDATE`, and empty-cart invariant.
-- **Checkout & Orders:** 10-minute expiring previews, canonical SHA-256 `cart_hash` price-drift protection, preview-bound HMAC high-value confirmation (`total_amount > 2000.00`), non-blocking budget warnings, atomic single-use order placement with immutable snapshots, order lifecycle state machine (`confirmed → preparing → out_for_delivery → delivered` + `confirmed → cancelled`) with nullable lifecycle timestamps (Migration `0002`), guarded eval-only deterministic simulator (`ENABLE_ORDER_SIMULATOR=false` default), tracking timelines, and idempotent cancellation.
+### Implemented (Backend — Pending Final Live DB Verification for Migration `0007` / Batch 2)
+- **Database Foundation (Migrations `0001`–`0007`):** 13 commerce tables + 2 agent tables (`agent_conversations`, `agent_pending_previews`) via SQLAlchemy 2.x and Alembic migrations `0001_initial_schema` → `0007_catalog_lower_indexes` (functional partial indexes on active restaurants for `lower(city)` and `lower(cuisine)`).
+- **Dataset Seeding:** Idempotent upsert script loading `120` restaurants (`R001`–`R120`), `3,000` dishes (`D0001`–`D3000`), and `7` canonical allergens.
+- **System Probes & Observability:** `GET /health` (liveness), `GET /ready` (DB + optional Redis readiness), `GET /metrics` (bounded-cardinality Prometheus metrics, controlled by `METRICS_ENABLED`; disabled with `404` by default in `staging`/`production`), `X-Request-ID` correlation header (validated, echoed, CORS-exposed, propagated to `/mcp`), and configurable structured logging (`LOG_FORMAT=json|text`, `LOG_LEVEL`) with secret/PII/traceback redaction.
+- **Commerce REST APIs & Customer Auth (Phases 3–4, 8.4):** Restaurants, menus/dishes, profiles (`veg`, `jain`, `eggetarian`, `nonveg` + independent allergens), Argon2id registration/login/password-change/logout-all plus env-gated opaque bearer-token auth (`POST /api/eval/token`, `POST /api/auth/revoke`), cart (live `Decimal` pricing, single-restaurant rule, `carts.version`), expiring checkout previews (`cart_hash`, `PRICE_DRIFT`), atomic single-use order placement, high-value HMAC confirmation (`> ₹2,000.00`, configured via `HIGH_VALUE_HMAC_SECRET` and optional `HIGH_VALUE_HMAC_PREVIOUS_SECRET` rotation), order lifecycle state machine, guarded eval-only simulator (`ENABLE_ORDER_SIMULATOR=false` default), tracking timelines, and idempotent cancellation.
+- **Remote MCP Server (Phase 5):** Authenticated Streamable HTTP endpoint at `/mcp` exposing all 8 tools (`search_restaurants`, `get_menu`, `view_cart`, `track_order`, `add_to_cart`, `preview_order`, `place_order`, `cancel_order`) with cross-user session isolation and DNS-rebinding protection.
+- **LangGraph Genie Agent (Phases 6, 8.5):**
+  - `POST /api/chat` (non-streaming) with PostgreSQL checkpoint persistence (`langgraph_checkpoints` schema), per-conversation DB turn lease (`409 CONVERSATION_BUSY`), and per-turn timeout (`AGENT_TURN_TIMEOUT_SECONDS`, `504 CHAT_TIMEOUT`).
+  - `AuthenticatedMCPClient` (`httpx2`, exact 8-tool allowlist, read 1-retry / write 0-retry, secret stripping).
+  - Multi-turn discovery, menu filtering, cart management, checkout preview, **explicit separate-turn confirmation** for order placement and cancellation, order tracking, rejection, high-value warning (`> ₹2,000.00`), and Fernet-encrypted `agent_pending_previews` vault with composite ownership FKs and 6-state lease & reconciliation lifecycle (`available`, `leased`, `reconciliation_required`, `consumed`, `cancelled`, `superseded`).
+  - Prompt-injection red-team hardening (`<untrusted_data>` framing, catalog description stripping, label sanitization, raw-message delivery-address override guard, Unicode zero-width/BiDi spoofing rejection) and `DEBUG`-level secret log redaction.
+- **Maintenance & Smoke Scripts:** `backend/scripts/purge_expired_data.py` (dry-run default, `--execute`, `--batch-size`, `--retention-hours`, `--allow-non-test`) and `backend/scripts/perf_smoke.py` (opt-in local HTTP/MCP init timing; zero Gemini calls).
 
-### Planned (Not Yet Implemented)
-- **MCP Server:** Exposing shared commerce services via the official Python MCP SDK.
-- **Genie Conversational Agent:** Multi-step LangGraph + Gemini agent calling the same backend services.
+### Planned / Deferred
 - **Web Frontend:** Next.js + TypeScript interface under `apps/web/`.
-- **Password Auth & Payments:** Registered user login/registration and payment/refund processing.
-- **Evaluation Framework:** Automated scenarios, runners, and reports under `evals/`.
+- **Live Gemini Evaluation:** Opt-in harness exists under `evals/`; real Gemini API key and live run remain deferred.
+- **Distributed Redis Deployment:** Optional `RATE_LIMIT_BACKEND=redis` integration is implemented in code, but the `redis` Python client package is not pinned in `backend/requirements.txt` and is deferred to the distributed deployment stage (in-memory rate limiting remains default).
+- **Payments & Streaming Chat:** Payment/refund processing and streaming SSE responses.
 
 ## Technology Stack
 
 | Layer | Technology | Status |
 | --- | --- | --- |
 | Backend | Python 3.13 + FastAPI + Uvicorn | Implemented |
-| Database | PostgreSQL (Docker Compose `postgres:16-alpine`; tested on PG 18.6) | Implemented |
-| ORM | SQLAlchemy 2.x | Implemented |
-| Migrations | Alembic | Implemented |
+| Database | PostgreSQL 16 (`postgres:16-alpine`) | Implemented |
+| ORM & Migrations | SQLAlchemy 2.x + Alembic (`0001`–`0007`) | Implemented (0007 live run pending) |
 | Validation & Settings | Pydantic v2 / `pydantic-settings` | Implemented |
-| Password Hashing | `pwdlib[argon2]` | Installed (login planned) |
-| Testing | Pytest + httpx | Implemented |
-| MCP Integration | Official Python MCP SDK | Planned |
-| AI Orchestration | LangGraph | Planned |
-| LLM | Gemini API (`google-genai`) | Planned |
+| MCP Server & Client | Official Python MCP SDK (`mcp==2.4.1`) | Implemented |
+| AI Orchestration | LangGraph (`1.3.6`) + PostgreSQL checkpointer | Implemented |
+| LLM | Google Gemini (`langchain-google-genai`, `google-genai`) | Implemented |
+| Testing | Pytest + `httpx` / `httpx2` | Implemented |
 | Frontend | Next.js + TypeScript | Planned |
 
-## Repository Structure
+## Local Setup & Quickstart (Windows PowerShell)
 
-- `apps/web/` – Planned Next.js frontend.
-- `backend/app/api/` – FastAPI routers (`restaurants`, `dishes`, `profiles`, `auth`, `cart`, `orders`).
-- `backend/app/core/` – Configuration, database engine/sessions, and cryptographic token helpers.
-- `backend/app/models/` – 13 SQLAlchemy 2.x ORM models.
-- `backend/app/schemas/` – Pydantic v2 request/response contracts.
-- `backend/app/repositories/` – SQLAlchemy 2.x data-access repositories.
-- `backend/app/services/` – HTTP-agnostic shared commerce services.
-- `backend/app/mcp/` – Planned MCP server.
-- `backend/app/agent/` – Planned LangGraph Genie agent.
-- `backend/alembic/` – Database migrations.
-- `backend/scripts/` – Idempotent catalog seed script (`seed_dataset.py`).
-- `backend/tests/` – Unit, constraint, API, integration, and real-PostgreSQL concurrency tests.
-- `dataset/raw/` – Raw source dataset (gitignored / untracked; original IDs preserved).
-- `evals/` – Planned evaluation scenarios, scripts, and results.
-- `docs/` – [ARCHITECTURE.md](docs/ARCHITECTURE.md), [API.md](docs/API.md), [DEVELOPMENT.md](docs/DEVELOPMENT.md), [DATASET_ANALYSIS.md](docs/DATASET_ANALYSIS.md), [DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md), [ER_DIAGRAM.md](docs/ER_DIAGRAM.md), [PHYSICAL_SCHEMA_DESIGN.md](docs/PHYSICAL_SCHEMA_DESIGN.md).
+### 1. Database & Environment Setup
+1. Copy `backend/.env.example` to `backend/.env` and fill in local values (never commit `backend/.env`).
+2. Key environment variables:
+   - `DATABASE_URL` / `TEST_DATABASE_URL` (test DB name must end with `_test`)
+   - `TEST_MIGRATION_DATABASE_URL` (optional owner-role migration URL for pytest; must match `TEST_DATABASE_URL` host, port, and `*_test` database name)
+   - `HIGH_VALUE_HMAC_SECRET` / `HIGH_VALUE_HMAC_PREVIOUS_SECRET` (min 32 chars each; required for high-value confirmation signing/rotation in `staging`/`production`)
+   - `LOG_FORMAT` (`json` or `text`), `LOG_LEVEL`, `METRICS_ENABLED` (optional override for `GET /metrics`)
+   - `GEMINI_API_KEY` (required only for live `POST /api/chat` Gemini calls)
+   - `AGENT_SECRET_ENCRYPTION_KEY` (dedicated Fernet key; generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`)
+   - `MCP_SERVER_URL` (default `http://127.0.0.1:8000/mcp`)
+   - `AGENT_CHECKPOINT_SCHEMA` (default `langgraph_checkpoints`)
+   - `ENABLE_ORDER_SIMULATOR` (default `false`)
+3. Start PostgreSQL (`docker compose --env-file backend/.env up -d postgres`), then migrate and seed:
+   ```powershell
+   cd backend
+   .\.venv\Scripts\Activate.ps1
+   alembic upgrade head
+   python scripts\seed_dataset.py
+   uvicorn app.main:app --host 127.0.0.1 --port 8000
+   ```
 
-## Local Setup
+### 2. Obtain an Evaluation Token
+`POST /api/eval/token` accepts profile constraints and returns both `token` and `access_token` (identical bearer token, valid 24h, stored SHA-256 hashed at rest):
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/eval/token `
+  -ContentType "application/json" `
+  -Body '{"diet":"veg","allergens":[],"city":"Bengaluru","budget":500}'
+```
 
-See the complete Windows PowerShell setup, Docker Compose PostgreSQL, Alembic migration, seeding, Pytest, and FastAPI runbook in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+### 3. Connect an MCP Client
+Point any Streamable HTTP MCP client at `http://127.0.0.1:8000/mcp` with header `Authorization: Bearer <token>`. All 8 commerce tools (`search_restaurants`, `get_menu`, `view_cart`, `track_order`, `add_to_cart`, `preview_order`, `place_order`, `cancel_order`) share the exact backend services and enforce caller ownership from the bearer token.
+
+### 4. Use Genie (`POST /api/chat`)
+Send authenticated requests to `POST http://127.0.0.1:8000/api/chat` with `{"message": "Find vegetarian food in Bengaluru", "conversation_id": "<optional UUID>"}`. Genie discovers restaurants/menus, manages your cart, shows a checkout preview with exact items and totals, and requires an **explicit separate-turn confirmation** (`"Confirm"` / `"Yes, place the order"`) before calling `place_order`. Orders strictly above `₹2,000.00` include an additional high-value warning.
+
+### 5. Run Tests & Maintenance Scripts
+```powershell
+cd backend
+# Set TEST_DATABASE_URL (and optionally owner-role TEST_MIGRATION_DATABASE_URL) in your session
+.\.venv\Scripts\python.exe -m pytest -m "not db" -v
+.\.venv\Scripts\python.exe -m pytest -v
+
+# Expired-data maintenance (dry-run by default; pass --execute to delete in bounded batches)
+.\.venv\Scripts\python.exe scripts\purge_expired_data.py --retention-hours 24 --batch-size 100
+
+# Opt-in local performance smoke benchmark (zero Gemini calls)
+.\.venv\Scripts\python.exe scripts\perf_smoke.py --base-url http://127.0.0.1:8000 --requests 20 --concurrency 5
+```
+
+## Security, Confirmation & Known Limitations
+- **Confirmation safety:** Preview requests never place orders; model-generated booleans (`user_confirmed=true`) are rejected; confirmation requires an explicit affirmative reply in a separate turn verified deterministically against the raw message.
+- **Ambiguous writes & vault:** `place_order` is never retried automatically on transport failures. The `agent_pending_previews` vault uses atomic leases (`available → leased → consumed`) and holds uncertain outcomes in `reconciliation_required` (see runbook in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).
+- **Known limitations:**
+  - `POST /api/profiles` remains unauthenticated for Phase 3.3 eval-user provisioning compatibility.
+  - Cart item removal, cart clear, and quantity decreases are not in the 8-tool MCP contract (use REST `PUT`/`DELETE /api/cart/items/{id}`).
+  - `POST /api/chat` is non-streaming; tracking and cancelling already-placed orders use REST/MCP directly.
+
+See full guides in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/API.md](docs/API.md), and [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
