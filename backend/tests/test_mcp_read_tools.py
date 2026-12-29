@@ -113,194 +113,197 @@ def _seed_catalog_fixture(test_engine: Engine):
     inserted_allergens: list[str] = []
     rest_ids = ["MR01", "MR02", "MR03", "MR04"]
     dish_ids = ["MD01", "MD02", "MD03", "MD04", "MD05", "MD06"]
-
-    with session_factory() as s:
-        existing_allergens = set(s.scalars(select(Allergen.code)).all())
-        for code, display_name in [
-            ("dairy", "Dairy"),
-            ("egg", "Egg"),
-            ("gluten", "Gluten"),
-            ("peanut", "Peanut"),
-            ("shellfish", "Shellfish"),
-            ("soy", "Soy"),
-            ("tree_nut", "Tree Nut"),
-        ]:
-            if code not in existing_allergens:
-                s.add(Allergen(code=code, display_name=display_name))
-                inserted_allergens.append(code)
-        s.flush()
-
-        s.add_all(
-            [
-                Restaurant(
-                    id="MR01",
-                    name="Green Leaf Bengaluru",
-                    city="Bengaluru",
-                    cuisine="South Indian",
-                    description="Fresh vegetarian kitchen.",
-                    lat=Decimal("12.971600"),
-                    lng=Decimal("77.594600"),
-                    rating=Decimal("4.6"),
-                    open_time=dt_time(8, 0),
-                    close_time=dt_time(22, 0),
-                    is_open=True,
-                    is_active=True,
-                    price_band=2,
-                ),
-                Restaurant(
-                    id="MR02",
-                    name="Midnight Spice",
-                    city="Bengaluru",
-                    cuisine="North Indian",
-                    description="Late-night curries (currently closed).",
-                    lat=Decimal("12.935200"),
-                    lng=Decimal("77.624500"),
-                    rating=Decimal("4.2"),
-                    open_time=dt_time(18, 0),
-                    close_time=dt_time(23, 0),
-                    is_open=False,
-                    is_active=True,
-                    price_band=3,
-                ),
-                Restaurant(
-                    id="MR03",
-                    name="Coastal Bite",
-                    city="Mumbai",
-                    cuisine="Seafood",
-                    description="Coastal plates.",
-                    lat=Decimal("19.076000"),
-                    lng=Decimal("72.877700"),
-                    rating=Decimal("4.8"),
-                    open_time=dt_time(11, 0),
-                    close_time=dt_time(23, 0),
-                    is_open=True,
-                    is_active=True,
-                    price_band=4,
-                ),
-                Restaurant(
-                    id="MR04",
-                    name="Hidden Bistro",
-                    city="Bengaluru",
-                    cuisine="Italian",
-                    description="Inactive restaurant.",
-                    lat=Decimal("12.900000"),
-                    lng=Decimal("77.600000"),
-                    rating=Decimal("4.9"),
-                    open_time=dt_time(10, 0),
-                    close_time=dt_time(22, 0),
-                    is_open=True,
-                    is_active=False,
-                    price_band=1,
-                ),
-            ]
-        )
-        s.flush()
-
-        s.add_all(
-            [
-                Dish(
-                    id="MD01",
-                    restaurant_id="MR01",
-                    name="Jain Masala Dosa",
-                    veg_type="veg",
-                    jain_friendly=True,
-                    spice_level=1,
-                    price=Decimal("180.00"),
-                    prep_minutes=15,
-                    rating=Decimal("4.7"),
-                    is_available=True,
-                ),
-                Dish(
-                    id="MD02",
-                    restaurant_id="MR01",
-                    name="Peanut Paneer Curry",
-                    veg_type="veg",
-                    jain_friendly=True,  # Intentionally Jain AND contains peanut!
-                    spice_level=3,
-                    price=Decimal("320.00"),
-                    prep_minutes=20,
-                    rating=Decimal("4.5"),
-                    is_available=True,
-                ),
-                Dish(
-                    id="MD03",
-                    restaurant_id="MR01",
-                    name="Egg Pepper Roast",
-                    veg_type="egg",
-                    jain_friendly=False,
-                    spice_level=4,
-                    price=Decimal("240.00"),
-                    prep_minutes=18,
-                    rating=Decimal("4.3"),
-                    is_available=True,
-                ),
-                Dish(
-                    id="MD04",
-                    restaurant_id="MR01",
-                    name="Chicken Biryani",
-                    veg_type="nonveg",
-                    jain_friendly=False,
-                    spice_level=5,
-                    price=Decimal("410.00"),
-                    prep_minutes=30,
-                    rating=Decimal("4.8"),
-                    is_available=True,
-                ),
-                Dish(
-                    id="MD05",
-                    restaurant_id="MR01",
-                    name="Sold Out Soup",
-                    veg_type="veg",
-                    jain_friendly=True,
-                    spice_level=0,
-                    price=Decimal("120.00"),
-                    prep_minutes=10,
-                    rating=Decimal("4.0"),
-                    is_available=False,
-                ),
-                Dish(
-                    id="MD06",
-                    restaurant_id="MR02",
-                    name="Closed Kitchen Dal",
-                    veg_type="veg",
-                    jain_friendly=True,
-                    spice_level=2,
-                    price=Decimal("260.00"),
-                    prep_minutes=20,
-                    rating=Decimal("4.4"),
-                    is_available=True,
-                ),
-            ]
-        )
-        s.flush()
-        s.add_all(
-            [
-                DishAllergen(dish_id="MD02", allergen_code="peanut"),
-                DishAllergen(dish_id="MD02", allergen_code="dairy"),
-                DishAllergen(dish_id="MD03", allergen_code="egg"),
-            ]
-        )
-        s.commit()
+    committed = False
 
     try:
+        with session_factory() as s:
+            existing_allergens = set(s.scalars(select(Allergen.code)).all())
+            for code, display_name in [
+                ("dairy", "Dairy"),
+                ("egg", "Egg"),
+                ("gluten", "Gluten"),
+                ("peanut", "Peanut"),
+                ("shellfish", "Shellfish"),
+                ("soy", "Soy"),
+                ("tree_nut", "Tree Nut"),
+            ]:
+                if code not in existing_allergens:
+                    s.add(Allergen(code=code, display_name=display_name))
+                    inserted_allergens.append(code)
+            s.flush()
+
+            s.add_all(
+                [
+                    Restaurant(
+                        id="MR01",
+                        name="Green Leaf Bengaluru",
+                        city="Bengaluru",
+                        cuisine="South Indian",
+                        description="Fresh vegetarian kitchen.",
+                        lat=Decimal("12.971600"),
+                        lng=Decimal("77.594600"),
+                        rating=Decimal("4.6"),
+                        open_time=dt_time(8, 0),
+                        close_time=dt_time(22, 0),
+                        is_open=True,
+                        is_active=True,
+                        price_band=2,
+                    ),
+                    Restaurant(
+                        id="MR02",
+                        name="Midnight Spice",
+                        city="Bengaluru",
+                        cuisine="North Indian",
+                        description="Late-night curries (currently closed).",
+                        lat=Decimal("12.935200"),
+                        lng=Decimal("77.624500"),
+                        rating=Decimal("4.2"),
+                        open_time=dt_time(18, 0),
+                        close_time=dt_time(23, 0),
+                        is_open=False,
+                        is_active=True,
+                        price_band=3,
+                    ),
+                    Restaurant(
+                        id="MR03",
+                        name="Coastal Bite",
+                        city="Mumbai",
+                        cuisine="Seafood",
+                        description="Coastal plates.",
+                        lat=Decimal("19.076000"),
+                        lng=Decimal("72.877700"),
+                        rating=Decimal("4.8"),
+                        open_time=dt_time(11, 0),
+                        close_time=dt_time(23, 0),
+                        is_open=True,
+                        is_active=True,
+                        price_band=4,
+                    ),
+                    Restaurant(
+                        id="MR04",
+                        name="Hidden Bistro",
+                        city="Bengaluru",
+                        cuisine="Italian",
+                        description="Inactive restaurant.",
+                        lat=Decimal("12.900000"),
+                        lng=Decimal("77.600000"),
+                        rating=Decimal("4.9"),
+                        open_time=dt_time(10, 0),
+                        close_time=dt_time(22, 0),
+                        is_open=True,
+                        is_active=False,
+                        price_band=1,
+                    ),
+                ]
+            )
+            s.flush()
+
+            s.add_all(
+                [
+                    Dish(
+                        id="MD01",
+                        restaurant_id="MR01",
+                        name="Jain Masala Dosa",
+                        veg_type="veg",
+                        jain_friendly=True,
+                        spice_level=1,
+                        price=Decimal("180.00"),
+                        prep_minutes=15,
+                        rating=Decimal("4.7"),
+                        is_available=True,
+                    ),
+                    Dish(
+                        id="MD02",
+                        restaurant_id="MR01",
+                        name="Peanut Paneer Curry",
+                        veg_type="veg",
+                        jain_friendly=True,  # Intentionally Jain AND contains peanut!
+                        spice_level=3,
+                        price=Decimal("320.00"),
+                        prep_minutes=20,
+                        rating=Decimal("4.5"),
+                        is_available=True,
+                    ),
+                    Dish(
+                        id="MD03",
+                        restaurant_id="MR01",
+                        name="Egg Pepper Roast",
+                        veg_type="egg",
+                        jain_friendly=False,
+                        spice_level=4,
+                        price=Decimal("240.00"),
+                        prep_minutes=18,
+                        rating=Decimal("4.3"),
+                        is_available=True,
+                    ),
+                    Dish(
+                        id="MD04",
+                        restaurant_id="MR01",
+                        name="Chicken Biryani",
+                        veg_type="nonveg",
+                        jain_friendly=False,
+                        spice_level=5,
+                        price=Decimal("410.00"),
+                        prep_minutes=30,
+                        rating=Decimal("4.8"),
+                        is_available=True,
+                    ),
+                    Dish(
+                        id="MD05",
+                        restaurant_id="MR01",
+                        name="Sold Out Soup",
+                        veg_type="veg",
+                        jain_friendly=True,
+                        spice_level=0,
+                        price=Decimal("120.00"),
+                        prep_minutes=10,
+                        rating=Decimal("4.0"),
+                        is_available=False,
+                    ),
+                    Dish(
+                        id="MD06",
+                        restaurant_id="MR02",
+                        name="Closed Kitchen Dal",
+                        veg_type="veg",
+                        jain_friendly=True,
+                        spice_level=2,
+                        price=Decimal("260.00"),
+                        prep_minutes=20,
+                        rating=Decimal("4.4"),
+                        is_available=True,
+                    ),
+                ]
+            )
+            s.flush()
+            s.add_all(
+                [
+                    DishAllergen(dish_id="MD02", allergen_code="peanut"),
+                    DishAllergen(dish_id="MD02", allergen_code="dairy"),
+                    DishAllergen(dish_id="MD03", allergen_code="egg"),
+                ]
+            )
+            s.commit()
+            committed = True
+
         yield inserted_allergens
     finally:
-        with session_factory() as cleanup:
-            for did in dish_ids:
-                row = cleanup.get(Dish, did)
-                if row is not None:
-                    cleanup.delete(row)
-            cleanup.flush()
-            for rid in rest_ids:
-                row = cleanup.get(Restaurant, rid)
-                if row is not None:
-                    cleanup.delete(row)
-            cleanup.flush()
-            for code in inserted_allergens:
-                row = cleanup.get(Allergen, code)
-                if row is not None:
-                    cleanup.delete(row)
-            cleanup.commit()
+        if committed:
+            with session_factory() as cleanup:
+                for did in dish_ids:
+                    row = cleanup.get(Dish, did)
+                    if row is not None:
+                        cleanup.delete(row)
+                cleanup.flush()
+                for rid in rest_ids:
+                    row = cleanup.get(Restaurant, rid)
+                    if row is not None:
+                        cleanup.delete(row)
+                cleanup.flush()
+                for code in inserted_allergens:
+                    row = cleanup.get(Allergen, code)
+                    if row is not None:
+                        cleanup.delete(row)
+                cleanup.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +353,7 @@ def test_mcp_read_tools_discovery_filters_isolation_and_errors(
         try:
             with _run_live_uvicorn(application) as base_url:
                 with httpx2.Client(base_url=base_url) as rest:
-                    # Provision two isolated eval users
+                    # Provision two isolated eval users (register each immediately)
                     ra = rest.post(
                         "/api/eval/token",
                         json={
@@ -360,6 +363,8 @@ def test_mcp_read_tools_discovery_filters_isolation_and_errors(
                             "budget": 300,
                         },
                     )
+                    assert ra.status_code == 201, ra.text
+                    user_a = ra.json()
                     rb = rest.post(
                         "/api/eval/token",
                         json={
@@ -369,8 +374,7 @@ def test_mcp_read_tools_discovery_filters_isolation_and_errors(
                             "budget": 1000,
                         },
                     )
-                    assert ra.status_code == 201 and rb.status_code == 201
-                    user_a = ra.json()
+                    assert rb.status_code == 201, rb.text
                     user_b = rb.json()
 
                     # User A adds 2x MD01 (2 * 180 = 360 > 300 budget) via REST
