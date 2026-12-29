@@ -1,0 +1,115 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-checks:
+    name: Validate, Migrate & Test (Python 3.13 / PostgreSQL 16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_ephemeral_password_only
+          POSTGRES_DB: twiggy_genie_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ci_user -d twiggy_genie_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      APP_ENV: testing
+      DEBUG: "false"
+      ENABLE_EVAL_TOKEN_ENDPOINT: "true"
+      ENABLE_LEGACY_PROFILE_CREATE: "true"
+      ENABLE_ORDER_SIMULATOR: "false"
+      DATABASE_URL: postgresql+psycopg://ci_user:ci_ephemeral_password_only@127.0.0.1:5432/twiggy_genie_test
+      TEST_DATABASE_URL: postgresql+psycopg://ci_user:ci_ephemeral_password_only@127.0.0.1:5432/twiggy_genie_test
+      # No GEMINI_API_KEY is required or supplied in CI.
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies reproducibly
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip==25.0.1
+          pip install -r requirements.txt
+          pip check
+
+      - name: Check Python syntax (compileall)
+        working-directory: backend
+        run: python -m compileall -q app alembic scripts tests
+
+      - name: Run Alembic migrations against ephemeral CI PostgreSQL
+        working-directory: backend
+        run: |
+          alembic upgrade head
+          alembic current
+
+      - name: Run focused non-DB unit and infrastructure tests
+        working-directory: backend
+        run: pytest -m "not db" -v --junitxml=reports/unit-junit.xml
+
+      - name: Run full backend pytest suite against ephemeral CI PostgreSQL 16
+        working-directory: backend
+        run: pytest -v --junitxml=reports/full-junit.xml
+
+      - name: Upload pytest JUnit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-pytest-reports
+          path: backend/reports/*.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+  docker-build-check:
+    name: Build Backend Production Image (No Secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify docker build without passing secrets
+        run: docker build --no-cache -t twiggy-genie-backend:ci backend
+
+      - name: Verify non-root runtime user in image
+        run: |
+          RUNTIME_USER="$(docker image inspect --format '{{.Config.User}}' twiggy-genie-backend:ci)"
+          echo "Container runtime user: ${RUNTIME_USER}"
+          test -n "${RUNTIME_USER}"
+          test "${RUNTIME_USER}" != "root"
+          test "${RUNTIME_USER}" != "0"
+          test "${RUNTIME_USER}" != "0:0"
+
+      - name: Verify no .env files exist inside built image
+        run: |
+          docker run --rm --entrypoint sh twiggy-genie-backend:ci -c 'test -z "$(find /app -maxdepth 2 -name ".env*" 2>/dev/null)"'

@@ -1,0 +1,61 @@
+# Secrets & environment files (never copy into Docker build context)
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+secrets/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python caches & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+
+# Test, lint, type-check & coverage artifacts
+tests/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage/
+coverage.xml
+
+# Version control & IDE metadata
+.git/
+.gitignore
+.github/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs, temp files & build artifacts
+*.log
+logs/
+tmp/
+*.tmp
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+.DS_Store
+Thumbs.db
+
+# Docker files themselves
+Dockerfile*
+.dockerignore
+docker-compose*.yml

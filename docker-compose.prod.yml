@@ -1,0 +1,202 @@
+# Twiggy Genie — Production Deployment Docker Compose Stack
+#
+# Keeps local development `docker-compose.yml` completely separate and untouched.
+# No secrets are embedded here; supply all required variables via an external
+# secrets manager or a protected env file (never commit real `.env.prod`).
+#
+# Validate syntax:
+#   docker compose -f docker-compose.prod.yml --env-file backend/.env.production.example config
+#
+# Start stack (single-worker default; add `--profile distributed` for Redis):
+#   docker compose -f docker-compose.prod.yml --env-file /path/to/.env.prod up -d --build
+#
+# Run Alembic migrations explicitly before starting/upgrading traffic:
+#   docker compose -f docker-compose.prod.yml --env-file /path/to/.env.prod run --rm --no-deps backend alembic upgrade head
+#
+# IMPORTANT:
+#   - `postgres`, `redis`, and `backend` publish NO host ports (internal network only).
+#   - Only `proxy` (Caddy) publishes ports 80/443 for TLS termination and HSTS.
+#   - Provisioning endpoints (`ENABLE_EVAL_TOKEN_ENDPOINT`, `ENABLE_LEGACY_PROFILE_CREATE`,
+#     `ENABLE_ORDER_SIMULATOR`) default strictly to `false`.
+#   - `GEMINI_API_KEY` is optional and NOT required for container startup.
+#   - For multi-replica deployments with `RATE_LIMIT_BACKEND=redis`, install the
+#     optional `redis` Python client pin into the image and enable `--profile distributed`.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
+    volumes:
+      - prod_postgres_data:/var/lib/postgresql/data
+    networks:
+      - twiggy_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  redis:
+    image: redis:7-alpine
+    profiles: ["distributed"]
+    restart: unless-stopped
+    stop_grace_period: 15s
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set when using --profile distributed}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set when using --profile distributed}
+    command:
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --save "" --appendonly no --maxmemory 128mb --maxmemory-policy noeviction
+    networks:
+      - twiggy_internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /data:rw,noexec,nosuid,size=64m
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_NAME: ${APP_NAME:-Twiggy Genie API}
+      APP_ENV: production
+      DEBUG: "false"
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL must be set}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
+      DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1800}
+      DB_CONNECT_TIMEOUT_SECONDS: ${DB_CONNECT_TIMEOUT_SECONDS:-10}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-30000}
+      DB_SLOW_QUERY_THRESHOLD_MS: ${DB_SLOW_QUERY_THRESHOLD_MS:-250}
+      DB_ECHO: "false"
+      CHECKPOINTER_POOL_MIN_SIZE: ${CHECKPOINTER_POOL_MIN_SIZE:-1}
+      CHECKPOINTER_POOL_MAX_SIZE: ${CHECKPOINTER_POOL_MAX_SIZE:-4}
+      # Observability defaults (metrics disabled in production unless opted in).
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      METRICS_ENABLED: ${METRICS_ENABLED:-false}
+      # Never enable evaluation/legacy provisioning endpoints automatically in prod.
+      ENABLE_EVAL_TOKEN_ENDPOINT: "false"
+      ENABLE_LEGACY_PROFILE_CREATE: "false"
+      ENABLE_ORDER_SIMULATOR: "false"
+      # MCP transport & scaling configuration.
+      MCP_SERVER_URL: ${MCP_SERVER_URL:-http://127.0.0.1:8000/mcp}
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:?MCP_ALLOWED_HOSTS must be set (e.g. api.example.com)}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:?MCP_ALLOWED_ORIGINS must be set (e.g. https://app.example.com)}
+      MCP_STATELESS_HTTP: ${MCP_STATELESS_HTTP:-true}
+      # Edge security configuration.
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      CORS_ALLOW_CREDENTIALS: ${CORS_ALLOW_CREDENTIALS:-false}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
+      MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-1048576}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-memory}
+      RATE_LIMIT_REQUIRE_DISTRIBUTED: ${RATE_LIMIT_REQUIRE_DISTRIBUTED:-false}
+      RATE_LIMIT_REDIS_URL: ${RATE_LIMIT_REDIS_URL:-}
+      RATE_LIMIT_REDIS_TIMEOUT_SECONDS: ${RATE_LIMIT_REDIS_TIMEOUT_SECONDS:-2.0}
+      RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+      # Optional AI & required production secrets when serving checkout / `/api/chat`.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      AGENT_LLM_TIMEOUT_SECONDS: ${AGENT_LLM_TIMEOUT_SECONDS:-20}
+      AGENT_TURN_TIMEOUT_SECONDS: ${AGENT_TURN_TIMEOUT_SECONDS:-45}
+      AGENT_CHECKPOINT_SCHEMA: ${AGENT_CHECKPOINT_SCHEMA:-langgraph_checkpoints}
+      AGENT_SECRET_ENCRYPTION_KEY: ${AGENT_SECRET_ENCRYPTION_KEY:-}
+      HIGH_VALUE_HMAC_SECRET: ${HIGH_VALUE_HMAC_SECRET:-}
+      HIGH_VALUE_HMAC_PREVIOUS_SECRET: ${HIGH_VALUE_HMAC_PREVIOUS_SECRET:-}
+    networks:
+      - twiggy_internal
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request, sys; r = urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=4); sys.exit(0 if r.status == 200 else 1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+    read_only: true
+    tmpfs:
+      - /tmp/app:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 768M
+
+  proxy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    stop_grace_period: 15s
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      DOMAIN: ${DOMAIN:?DOMAIN must be set (e.g. api.example.com)}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL must be set for TLS certificate management}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - twiggy_internal
+      - twiggy_edge
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+networks:
+  twiggy_internal:
+    internal: true
+  twiggy_edge:
+
+volumes:
+  prod_postgres_data:
+  caddy_data:
+  caddy_config:

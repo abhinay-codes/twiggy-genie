@@ -1,0 +1,79 @@
+# Twiggy Genie — Production Caddy Reverse Proxy Configuration (TLS / HSTS / MCP)
+#
+# Usage:
+#   Set DOMAIN (e.g. api.example.com) and ACME_EMAIL in your deployment environment.
+#   Caddy automatically provisions/renews TLS certificates via Let's Encrypt
+#   and redirects HTTP (80) -> HTTPS (443).
+#
+#   For manual certificates (no ACME), replace the site block's TLS setting with:
+#       tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem
+#
+#   NOTE: Do NOT deploy with placeholder domains or commit private keys/certs.
+
+{
+	email {$ACME_EMAIL}
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 30s
+			write 120s
+			idle 120s
+		}
+	}
+}
+
+{$DOMAIN:localhost} {
+	# Enforce maximum request body size matching backend MAX_REQUEST_BODY_BYTES (1 MiB default).
+	request_body {
+		max_size 1MB
+	}
+
+	# TLS-terminating proxy security headers (HSTS ONLY emitted here, never on plain HTTP dev).
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Remote MCP Streamable HTTP endpoint:
+	# Disable response buffering so SSE streams work cleanly and preserve all auth/session headers.
+	@mcp path /mcp
+	handle @mcp {
+		reverse_proxy backend:8000 {
+			flush_interval -1
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 60s
+				read_timeout 120s
+				write_timeout 120s
+			}
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	# Standard REST API & health endpoints (internal backend port is never published publicly).
+	handle {
+		reverse_proxy backend:8000 {
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 30s
+				read_timeout 60s
+				write_timeout 60s
+			}
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}
