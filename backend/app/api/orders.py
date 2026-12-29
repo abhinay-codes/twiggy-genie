@@ -7,9 +7,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_current_user
+from app.api.dependencies import get_current_user, require_scopes
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.security import EVAL_ONLY_SCOPES
 from app.schemas.auth import AuthenticatedUser
 from app.schemas.order import (
     CheckoutPreviewRequest,
@@ -194,7 +195,7 @@ def cancel_order(
 def simulate_next_order_status(
     order_id: UUID,
     _payload: OrderSimulateRequest | None = None,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(require_scopes(EVAL_ONLY_SCOPES)),
     db: Session = Depends(get_db),
 ) -> OrderSimulationResponse:
     """Guarded eval-only endpoint advancing an order by one deterministic lifecycle step.

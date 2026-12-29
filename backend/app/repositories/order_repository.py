@@ -289,3 +289,21 @@ def get_order_detail_by_id_and_user(
         return None
     order, restaurant_name = row
     return order, restaurant_name, load_order_items(session, order.id)
+
+
+def get_order_detail_by_preview_and_user(
+    session: Session,
+    preview_id: UUID,
+    user_id: UUID,
+) -> tuple[Order, str, list[OrderItem]] | None:
+    """Return `(order, restaurant_name, items)` for reconciliation, scoped strictly to `user_id`."""
+    stmt = (
+        select(Order, Restaurant.name)
+        .join(Restaurant, Order.restaurant_id == Restaurant.id)
+        .where(Order.preview_id == preview_id, Order.user_id == user_id)
+    )
+    row = session.execute(stmt).first()
+    if row is None:
+        return None
+    order, restaurant_name = row[0], row[1]
+    return order, restaurant_name, load_order_items(session, order.id)

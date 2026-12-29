@@ -91,6 +91,54 @@ def create_eval_user_with_profile(
     return user, profile
 
 
+def create_registered_user_with_profile(
+    session: Session,
+    *,
+    email: str,
+    password_hash: str,
+    diet: str,
+    city: str,
+    budget: Decimal | None,
+    delivery_address: str | None,
+    delivery_lat: Decimal | None,
+    delivery_lng: Decimal | None,
+    allergen_codes: list[str],
+) -> tuple[User, UserProfile]:
+    """Insert a new registered customer (`role='customer'`, Argon2id hash), profile & allergens."""
+    user = User(
+        email=email,
+        password_hash=password_hash,
+        role="customer",
+        is_eval_user=False,
+        is_active=True,
+    )
+    session.add(user)
+    session.flush()
+
+    profile = UserProfile(
+        user_id=user.id,
+        diet=diet,
+        city=city,
+        budget=budget,
+        delivery_address=delivery_address,
+        delivery_lat=delivery_lat,
+        delivery_lng=delivery_lng,
+    )
+    session.add(profile)
+    session.flush()
+
+    if allergen_codes:
+        session.add_all(
+            [
+                UserProfileAllergen(user_id=user.id, allergen_code=code)
+                for code in allergen_codes
+            ]
+        )
+        session.flush()
+
+    return user, profile
+
+
 def update_profile_and_allergens(
     session: Session,
     profile: UserProfile,

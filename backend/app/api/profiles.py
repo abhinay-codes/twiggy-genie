@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.schemas.auth import AuthenticatedUser
 from app.schemas.profile import (
@@ -38,7 +39,16 @@ def create_profile(
     payload: ProfileCreateRequest,
     db: Session = Depends(get_db),
 ) -> ProfileResponse:
-    """Create a user account (`eval_user`) and associated dietary profile."""
+    """Create a user account (`eval_user`) and associated dietary profile.
+
+    Fails closed (`403 Forbidden`) in `staging`/`production` unless
+    `ENABLE_LEGACY_PROFILE_CREATE=true` is explicitly configured.
+    """
+    if not get_settings().legacy_profile_create_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Legacy profile creation endpoint is disabled in this environment.",
+        )
     try:
         return profile_service.create_profile(db, payload)
     except UnknownAllergenError as exc:

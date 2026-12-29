@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import Settings, get_settings
+from app.core.constants import HIGH_VALUE_THRESHOLD
 from app.core.exceptions import DomainError
 from app.core.security import generate_opaque_token, hash_token, verify_token_hash
 from app.core.utils import quantize_money, to_utc
@@ -55,7 +56,6 @@ from app.services.cart_service import (
 )
 from app.services.profile_service import ProfileNotFoundError
 
-HIGH_VALUE_THRESHOLD = Decimal("2000.00")
 _EARTH_RADIUS_KM = 6371.0
 
 _NORMAL_FLOW: list[tuple[str, str]] = [
@@ -159,20 +159,81 @@ def _chronological_timestamp(order: Order, candidate: datetime) -> datetime:
     return max(to_utc(candidate), floor)
 
 
+def _compute_hv_digest(
+    *,
+    key: bytes,
+    confirmation_token: str,
+    preview_id: UUID,
+    total_amount: Decimal,
+    server_secret_mode: bool,
+) -> str:
+    amount_str = f"{quantize_money(total_amount):.2f}"
+    if server_secret_mode:
+        msg = f"hv-confirm:{preview_id}:{amount_str}:{hash_token(confirmation_token)}".encode(
+            "utf-8"
+        )
+    else:
+        msg = f"hv-confirm:{preview_id}:{amount_str}".encode("utf-8")
+    return f"hv_{hmac.new(key, msg, hashlib.sha256).hexdigest()}"
+
+
+def _resolve_hv_hmac_keys(
+    *,
+    confirmation_token: str,
+    settings: Settings | None = None,
+) -> tuple[list[tuple[bytes, bool]], bool]:
+    """Return `(candidate_keys_with_mode, is_server_secret_mode)`.
+
+    GAP-007 security contract:
+    - When `HIGH_VALUE_HMAC_SECRET` is configured, signs and verifies strictly
+      using server-side secret(s) (current + optional `previous` for rotation).
+    - In `staging`/`production`, fails closed (`RuntimeError`) if
+      `HIGH_VALUE_HMAC_SECRET` is absent — never derives HMAC from `confirmation_token`.
+    - In `development`/`testing` when unset, preserves legacy preview-token derivation
+      for backward compatibility with existing local/test workflows.
+    """
+    cfg = settings if settings is not None else get_settings()
+    primary = (
+        cfg.high_value_hmac_secret.get_secret_value().strip()
+        if cfg.high_value_hmac_secret is not None
+        else ""
+    )
+    previous = (
+        cfg.high_value_hmac_previous_secret.get_secret_value().strip()
+        if cfg.high_value_hmac_previous_secret is not None
+        else ""
+    )
+    if primary:
+        keys: list[tuple[bytes, bool]] = [(primary.encode("utf-8"), True)]
+        if previous:
+            keys.append((previous.encode("utf-8"), True))
+        return keys, True
+    if cfg.app_env in ("staging", "production"):
+        raise RuntimeError(
+            "HIGH_VALUE_HMAC_SECRET must be configured in staging and production environments."
+        )
+    return [(confirmation_token.encode("utf-8"), False)], False
+
+
 def compute_high_value_token(
     *,
     confirmation_token: str,
     preview_id: UUID,
     total_amount: Decimal,
+    settings: Settings | None = None,
 ) -> str:
-    """Derive a preview- and amount-bound high-value confirmation token via HMAC-SHA256."""
-    msg = f"hv-confirm:{preview_id}:{quantize_money(total_amount):.2f}".encode("utf-8")
-    digest = hmac.new(
-        confirmation_token.encode("utf-8"),
-        msg,
-        hashlib.sha256,
-    ).hexdigest()
-    return f"hv_{digest}"
+    """Derive a preview-, amount-, and token-bound high-value confirmation token via HMAC-SHA256."""
+    keys, server_mode = _resolve_hv_hmac_keys(
+        confirmation_token=confirmation_token, settings=settings
+    )
+    key_bytes, _mode = keys[0]
+    return _compute_hv_digest(
+        key=key_bytes,
+        confirmation_token=confirmation_token,
+        preview_id=preview_id,
+        total_amount=total_amount,
+        server_secret_mode=server_mode,
+    )
 
 
 def verify_high_value_token(
@@ -181,14 +242,27 @@ def verify_high_value_token(
     preview_id: UUID,
     total_amount: Decimal,
     candidate: str,
+    settings: Settings | None = None,
 ) -> bool:
-    """Constant-time verification of the preview-bound high-value confirmation token."""
-    expected = compute_high_value_token(
-        confirmation_token=confirmation_token,
-        preview_id=preview_id,
-        total_amount=total_amount,
+    """Constant-time verification supporting zero-downtime `HIGH_VALUE_HMAC_SECRET` rotation."""
+    cleaned = candidate.strip()
+    if not cleaned:
+        return False
+    keys, _server_mode = _resolve_hv_hmac_keys(
+        confirmation_token=confirmation_token, settings=settings
     )
-    return hmac.compare_digest(candidate.strip(), expected)
+    matched = False
+    for key_bytes, mode in keys:
+        expected = _compute_hv_digest(
+            key=key_bytes,
+            confirmation_token=confirmation_token,
+            preview_id=preview_id,
+            total_amount=total_amount,
+            server_secret_mode=mode,
+        )
+        if hmac.compare_digest(cleaned, expected):
+            matched = True
+    return matched
 
 
 def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -793,6 +867,24 @@ def get_order(
     row = order_repository.get_order_detail_by_id_and_user(session, order_id, user_id)
     if row is None:
         raise OrderNotFoundError("Order not found.")
+    order, restaurant_name, items = row
+    return _order_to_response(order, restaurant_name, items)
+
+
+def get_order_by_preview(
+    session: Session,
+    user_id: UUID,
+    preview_id: UUID,
+) -> OrderResponse | None:
+    """Read-only reconciliation lookup returning the order placed from `preview_id`, if any.
+
+    Strictly scoped to `user_id` so cross-user preview probes never leak order data.
+    """
+    row = order_repository.get_order_detail_by_preview_and_user(
+        session, preview_id, user_id
+    )
+    if row is None:
+        return None
     order, restaurant_name, items = row
     return _order_to_response(order, restaurant_name, items)
 

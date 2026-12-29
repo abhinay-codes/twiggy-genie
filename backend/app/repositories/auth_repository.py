@@ -113,3 +113,73 @@ def revoke_token(
     token.revoked_at = effective
     session.flush()
     return token
+
+
+def revoke_all_user_tokens_by_scope(
+    session: Session,
+    *,
+    user_id: UUID,
+    token_scope: str,
+    revoked_at: datetime,
+) -> int:
+    """Atomically revoke all active tokens of `token_scope` owned strictly by `user_id`.
+
+    Preserves existing `revoked_at` on already-revoked tokens and never affects
+    other users or other token scopes. Flushes without committing.
+    """
+    stmt = (
+        update(AuthToken)
+        .where(
+            AuthToken.user_id == user_id,
+            AuthToken.token_scope == token_scope,
+            AuthToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=func.greatest(revoked_at, AuthToken.created_at))
+    )
+    result = session.execute(stmt)
+    session.flush()
+    return int(result.rowcount or 0)
+
+
+def revoke_other_user_tokens_by_scope(
+    session: Session,
+    *,
+    user_id: UUID,
+    token_scope: str,
+    exclude_token_id: UUID,
+    revoked_at: datetime,
+) -> int:
+    """Atomically revoke all active tokens of `token_scope` except `exclude_token_id`."""
+    stmt = (
+        update(AuthToken)
+        .where(
+            AuthToken.user_id == user_id,
+            AuthToken.token_scope == token_scope,
+            AuthToken.id != exclude_token_id,
+            AuthToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=func.greatest(revoked_at, AuthToken.created_at))
+    )
+    result = session.execute(stmt)
+    session.flush()
+    return int(result.rowcount or 0)
+
+
+def revoke_all_user_tokens(
+    session: Session,
+    *,
+    user_id: UUID,
+    revoked_at: datetime,
+) -> int:
+    """Atomically revoke ALL active tokens across every scope owned by `user_id`."""
+    stmt = (
+        update(AuthToken)
+        .where(
+            AuthToken.user_id == user_id,
+            AuthToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=func.greatest(revoked_at, AuthToken.created_at))
+    )
+    result = session.execute(stmt)
+    session.flush()
+    return int(result.rowcount or 0)

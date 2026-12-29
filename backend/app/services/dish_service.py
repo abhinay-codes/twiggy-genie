@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from decimal import Decimal
+import math
 
 from sqlalchemy.orm import Session
 
@@ -98,10 +99,10 @@ def get_restaurant_menu(
         raise ValueError("max_spice must be between 0 and 5.")
     if min_spice is not None and max_spice is not None and min_spice > max_spice:
         raise ValueError("min_spice cannot be greater than max_spice.")
-    if min_price is not None and min_price <= 0:
-        raise ValueError("min_price must be greater than 0.")
-    if max_price is not None and max_price <= 0:
-        raise ValueError("max_price must be greater than 0.")
+    if min_price is not None and (not math.isfinite(min_price) or min_price <= 0):
+        raise ValueError("min_price must be a finite number greater than 0.")
+    if max_price is not None and (not math.isfinite(max_price) or max_price <= 0):
+        raise ValueError("max_price must be a finite number greater than 0.")
     if min_price is not None and max_price is not None and min_price > max_price:
         raise ValueError("min_price cannot be greater than max_price.")
     if not (1 <= limit <= 100):
