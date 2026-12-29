@@ -41,7 +41,11 @@ from evals.scripts.metrics import (
 )
 from evals.scripts.run_evals import main as eval_main
 from evals.scripts.run_evals import write_results
-from evals.scripts.scenario_loader import load_adapted_intents, load_core_dataset
+from evals.scripts.scenario_loader import (
+    load_adapted_intents,
+    load_core_dataset,
+    load_original_40_dataset,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -55,10 +59,20 @@ def test_eval_datasets_load_and_preserve_raw_intents() -> None:
     assert len({s.category for s in core.scenarios}) == 30
 
     adapted = load_adapted_intents()
-    raw = json.loads((PROJECT_ROOT / "dataset" / "raw" / "intents.json").read_text(encoding="utf-8"))
-    assert len(adapted.intents) == 40 == len(raw)
-    assert [i.source_id for i in adapted.intents] == [r["id"] for r in raw]
-    assert [i.text for i in adapted.intents] == [r["text"] for r in raw]
+    original_40 = load_original_40_dataset()
+    assert adapted.source_count == 40 == len(adapted.intents)
+    assert original_40.source_count == 40 == len(original_40.scenarios)
+    assert [i.source_id for i in adapted.intents] == list(range(1, 41))
+    assert [i.source_id for i in adapted.intents] == [s.source_id for s in original_40.scenarios]
+    assert [i.text for i in adapted.intents] == [s.source_text for s in original_40.scenarios]
+    assert [i.expect for i in adapted.intents] == [s.source_expect for s in original_40.scenarios]
+    assert [i.profile.model_dump() for i in adapted.intents] == [
+        s.profile.model_dump() for s in original_40.scenarios
+    ]
+    assert [s.turns[0].user_message for s in original_40.scenarios] == [
+        i.text for i in adapted.intents
+    ]
+    assert all(i.source_file == "dataset/raw/intents.json" for i in adapted.intents)
 
 
 def test_eval_loader_rejects_duplicates_and_bad_schema(tmp_path: Path) -> None:

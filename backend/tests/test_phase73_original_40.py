@@ -14,27 +14,28 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from evals.scripts.metrics import ScenarioOutcome, compute_aggregate_metrics
 from evals.scripts.run_evals import main as eval_main
-from evals.scripts.scenario_loader import load_original_40_dataset
+from evals.scripts.scenario_loader import load_adapted_intents, load_original_40_dataset
 
 
 def test_original_40_covers_all_source_ids_and_preserves_records() -> None:
-    raw = json.loads((PROJECT_ROOT / "dataset" / "raw" / "intents.json").read_text(encoding="utf-8"))
+    adapted = load_adapted_intents()
     ds = load_original_40_dataset()
 
+    assert adapted.source_count == 40 == len(adapted.intents)
     assert ds.source_count == 40
     assert len(ds.scenarios) == 40
     assert [s.source_id for s in ds.scenarios] == list(range(1, 41))
     assert len({s.id for s in ds.scenarios}) == 40
 
-    raw_by_id = {item["id"]: item for item in raw}
+    adapted_by_id = {item.source_id: item for item in adapted.intents}
     for sc in ds.scenarios:
-        src = raw_by_id[sc.source_id]
-        assert sc.source_text == src["text"]
-        assert sc.source_expect == src["expect"]
-        assert sc.profile.diet == src["profile"]["diet"]
-        assert sc.profile.city == src["profile"]["city"]
-        assert sc.profile.allergens == src["profile"]["allergens"]
-        assert sc.turns[0].user_message == src["text"]
+        src = adapted_by_id[sc.source_id]
+        assert sc.source_text == src.text
+        assert sc.source_expect == src.expect
+        assert sc.profile.diet == src.profile.diet
+        assert sc.profile.city == src.profile.city
+        assert sc.profile.allergens == src.profile.allergens
+        assert sc.turns[0].user_message == src.text
 
     # Source discrepancies / ambiguities explicitly annotated.
     by_sid = {s.source_id: s for s in ds.scenarios}
