@@ -92,5 +92,6 @@ def register_restaurant_tools(server: MCPServer) -> None:
                 sort_order=sort_order,
                 limit=limit,
                 offset=offset,
-            )
+            ),
+            tool_name="search_restaurants",
         )

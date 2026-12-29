@@ -115,5 +115,6 @@ def register_menu_tools(server: MCPServer) -> None:
                 sort_order=sort_order,
                 limit=limit,
                 offset=offset,
-            )
+            ),
+            tool_name="get_menu",
         )

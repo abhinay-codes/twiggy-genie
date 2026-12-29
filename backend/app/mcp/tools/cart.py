@@ -38,7 +38,8 @@ def register_cart_tools(server: MCPServer) -> None:
     )
     async def view_cart() -> CartResponse:
         return await run_with_tool_session(
-            lambda session, ctx: cart_service.get_cart(session, ctx.user_id)
+            lambda session, ctx: cart_service.get_cart(session, ctx.user_id),
+            tool_name="view_cart",
         )
 
     @server.tool(
@@ -89,5 +90,6 @@ def register_cart_tools(server: MCPServer) -> None:
                 dish_id=dish_id,
                 quantity=quantity,
                 expected_version=expected_version,
-            )
+            ),
+            tool_name="add_to_cart",
         )

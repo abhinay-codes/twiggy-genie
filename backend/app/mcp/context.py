@@ -30,6 +30,7 @@ class MCPRequestContext:
 
     authenticated_user: AuthenticatedUser
     db_session_provider: SessionProvider | None = None
+    request_id: str | None = None
 
     @property
     def user_id(self) -> UUID:

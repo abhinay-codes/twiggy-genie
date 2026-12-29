@@ -77,7 +77,8 @@ def register_order_tools(server: MCPServer) -> None:
         ],
     ) -> OrderTrackingResponse:
         return await run_with_tool_session(
-            lambda session, ctx: order_service.track_order(session, ctx.user_id, order_id)
+            lambda session, ctx: order_service.track_order(session, ctx.user_id, order_id),
+            tool_name="track_order",
         )
 
     @server.tool(
@@ -116,7 +117,7 @@ def register_order_tools(server: MCPServer) -> None:
                 delivery_address_override=override,
             )
 
-        return await run_with_tool_session(_run)
+        return await run_with_tool_session(_run, tool_name="preview_order")
 
     @server.tool(
         name="place_order",
@@ -177,7 +178,7 @@ def register_order_tools(server: MCPServer) -> None:
                 high_value_confirmation_token=cleaned_hv,
             )
 
-        return await run_with_tool_session(_run)
+        return await run_with_tool_session(_run, tool_name="place_order")
 
     @server.tool(
         name="cancel_order",
@@ -216,4 +217,4 @@ def register_order_tools(server: MCPServer) -> None:
                 reason=cleaned_reason,
             )
 
-        return await run_with_tool_session(_run)
+        return await run_with_tool_session(_run, tool_name="cancel_order")
