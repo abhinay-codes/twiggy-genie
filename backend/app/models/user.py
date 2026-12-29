@@ -47,6 +47,12 @@ class User(TimestampMixin, Base):
         CheckConstraint("NOT is_eval_user OR role = 'eval_user'", name="eval_role"),
         CheckConstraint("updated_at >= created_at", name="timestamps"),
         Index("idx_users_active_role", "is_active", "role"),
+        Index(
+            "uq_users_email_lower",
+            text("lower(email)"),
+            unique=True,
+            postgresql_where=text("email IS NOT NULL"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(

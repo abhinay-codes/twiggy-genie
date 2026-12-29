@@ -42,6 +42,7 @@ class OrderPreview(Base):
     __tablename__ = "order_previews"
     __table_args__ = (
         UniqueConstraint("token_hash", name="uq_order_previews_token_hash"),
+        UniqueConstraint("id", "user_id", name="uq_order_previews_id_user"),
         UniqueConstraint(
             "id", "user_id", "restaurant_id", name="uq_order_previews_id_user_rest"
         ),

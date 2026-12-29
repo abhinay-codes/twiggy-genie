@@ -1,4 +1,4 @@
-"""Metadata-level verification of all 13 ORM models, types, FKs, and indexes."""
+"""Metadata-level verification of all 15 ORM models, types, FKs, and indexes."""
 
 from __future__ import annotations
 
@@ -25,10 +25,12 @@ EXPECTED_TABLES = {
     "order_previews",
     "orders",
     "order_items",
+    "agent_conversations",
+    "agent_pending_previews",
 }
 
 
-def test_all_13_tables_registered_and_no_extra_tables() -> None:
+def test_all_15_tables_registered_and_no_extra_tables() -> None:
     assert set(Base.metadata.tables.keys()) == EXPECTED_TABLES
 
 

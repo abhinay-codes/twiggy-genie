@@ -1,5 +1,6 @@
-"""Export Declarative Base and all 13 ORM models for metadata discovery."""
+"""Export Declarative Base and all 15 ORM models for metadata discovery."""
 
+from app.models.agent import AgentConversation, AgentPendingPreview
 from app.models.base import NAMING_CONVENTION, Base, TimestampMixin
 from app.models.cart import Cart, CartItem
 from app.models.catalog import Allergen, Dish, DishAllergen, Restaurant
@@ -9,6 +10,8 @@ from app.models.user import AuthToken, User, UserProfile, UserProfileAllergen
 
 __all__ = [
     "NAMING_CONVENTION",
+    "AgentConversation",
+    "AgentPendingPreview",
     "Allergen",
     "AuthToken",
     "Base",

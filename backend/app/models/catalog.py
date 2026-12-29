@@ -59,6 +59,16 @@ class Restaurant(TimestampMixin, Base):
             text("rating DESC"),
             postgresql_where=text("is_active = true AND is_open = true"),
         ),
+        Index(
+            "idx_restaurants_lower_city_active",
+            text("lower(city)"),
+            postgresql_where=text("is_active = true"),
+        ),
+        Index(
+            "idx_restaurants_lower_cuisine_active",
+            text("lower(cuisine)"),
+            postgresql_where=text("is_active = true"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(16), primary_key=True)
