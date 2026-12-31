@@ -53,3 +53,28 @@ jobs:
 
       - name: Run TypeScript typecheck
         run: npm run typecheck
+
+  docker-build-check:
+    name: Build Frontend Production Image (No Secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify docker build without passing secrets
+        run: docker build --no-cache -t twiggy-genie-web:ci apps/web
+
+      - name: Verify non-root runtime user in image
+        run: |
+          RUNTIME_USER="$(docker image inspect --format '{{.Config.User}}' twiggy-genie-web:ci)"
+          echo "Container runtime user: ${RUNTIME_USER}"
+          test -n "${RUNTIME_USER}"
+          test "${RUNTIME_USER}" != "root"
+          test "${RUNTIME_USER}" != "0"
+          test "${RUNTIME_USER}" != "0:0"
+
+      - name: Verify no .env files exist inside built image
+        run: |
+          docker run --rm --entrypoint sh twiggy-genie-web:ci -c 'test -z "$(find /app -maxdepth 2 -name ".env*" 2>/dev/null)"'

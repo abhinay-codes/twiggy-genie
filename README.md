@@ -1,6 +1,6 @@
 # Twiggy Genie
 
-**Status:** Backend implemented through Phase 8.7 (REST APIs, Argon2id auth, account lifecycle, authenticated MCP server, LangGraph Genie agent, observability, and deployment templates). Live PostgreSQL verification of migration `0007_catalog_lower_indexes` and full Batch 2 regression are pending manual run with `TEST_MIGRATION_DATABASE_URL`; Next.js frontend (`apps/web/`), live Gemini evaluation, Redis deployment wiring, and public cloud deployment remain pending.
+**Status:** Core backend, authenticated MCP server, LangGraph Genie agent, Next.js web app (`apps/web/`), observability, and production deployment templates are implemented and committed (`bc3cbce`). Latest full backend regression (F8.4): **265 passed, 0 skipped, 0 failed**; frontend checks (F8.6): **39/39 passed**, lint/typecheck/standalone build clean. Live cloud deployment (TLS/ACME, Docker image build verification on host, off-host encrypted backups & restore drill), Redis multi-replica wiring, live Gemini evaluation suite (`evals/scenarios/live_gemini_suite.json`), and payment/real-world delivery integrations remain pending.
 
 ## Overview
 
@@ -15,24 +15,25 @@ Traditional food ordering interfaces require manual browsing, filtering, and mul
 
 ## Implementation Status
 
-### Implemented (Backend — Pending Final Live DB Verification for Migration `0007` / Batch 2)
+### Implemented (Backend & Frontend — Live Cloud / External Infra Still Pending)
 - **Database Foundation (Migrations `0001`–`0007`):** 13 commerce tables + 2 agent tables (`agent_conversations`, `agent_pending_previews`) via SQLAlchemy 2.x and Alembic migrations `0001_initial_schema` → `0007_catalog_lower_indexes` (functional partial indexes on active restaurants for `lower(city)` and `lower(cuisine)`).
+- **Web Frontend (`apps/web/`):** Next.js 15 App Router (TypeScript strict, Tailwind CSS v4, Zod) with `12` pages and `20` BFF Route Handlers (`Browser → Next.js BFF → FastAPI → LangGraph → MCP`), AES-256-GCM encrypted `HttpOnly` session cookie (`tg_session`), fail-closed CSRF (`APP_ORIGIN`), CSP/security headers, standalone output, multi-stage non-root `apps/web/Dockerfile`, and `39` Vitest tests.
 - **Dataset Seeding:** Idempotent upsert script loading `120` restaurants (`R001`–`R120`), `3,000` dishes (`D0001`–`D3000`), and `7` canonical allergens.
-- **System Probes & Observability:** `GET /health` (liveness), `GET /ready` (DB + optional Redis readiness), `GET /metrics` (bounded-cardinality Prometheus metrics, controlled by `METRICS_ENABLED`; disabled with `404` by default in `staging`/`production`), `X-Request-ID` correlation header (validated, echoed, CORS-exposed, propagated to `/mcp`), and configurable structured logging (`LOG_FORMAT=json|text`, `LOG_LEVEL`) with secret/PII/traceback redaction.
+- **System Probes & Observability:** `GET /health` (liveness), `GET /ready` (DB + optional Redis readiness; records `twiggy_readiness_failures_total`), `GET /metrics` (bounded-cardinality Prometheus metrics, controlled by `METRICS_ENABLED`; disabled with `404` by default in `staging`/`production`), `X-Request-ID` correlation header (validated, echoed, CORS-exposed, propagated to `/mcp`), and configurable structured logging (`LOG_FORMAT=json|text`, `LOG_LEVEL`) with secret/PII/traceback redaction.
 - **Commerce REST APIs & Customer Auth (Phases 3–4, 8.4):** Restaurants, menus/dishes, profiles (`veg`, `jain`, `eggetarian`, `nonveg` + independent allergens), Argon2id registration/login/password-change/logout-all plus env-gated opaque bearer-token auth (`POST /api/eval/token`, `POST /api/auth/revoke`), cart (live `Decimal` pricing, single-restaurant rule, `carts.version`), expiring checkout previews (`cart_hash`, `PRICE_DRIFT`), atomic single-use order placement, high-value HMAC confirmation (`> ₹2,000.00`, configured via `HIGH_VALUE_HMAC_SECRET` and optional `HIGH_VALUE_HMAC_PREVIOUS_SECRET` rotation), order lifecycle state machine, guarded eval-only simulator (`ENABLE_ORDER_SIMULATOR=false` default), tracking timelines, and idempotent cancellation.
 - **Remote MCP Server (Phase 5):** Authenticated Streamable HTTP endpoint at `/mcp` exposing all 8 tools (`search_restaurants`, `get_menu`, `view_cart`, `track_order`, `add_to_cart`, `preview_order`, `place_order`, `cancel_order`) with cross-user session isolation and DNS-rebinding protection.
 - **LangGraph Genie Agent (Phases 6, 8.5):**
-  - `POST /api/chat` (non-streaming) with PostgreSQL checkpoint persistence (`langgraph_checkpoints` schema), per-conversation DB turn lease (`409 CONVERSATION_BUSY`), and per-turn timeout (`AGENT_TURN_TIMEOUT_SECONDS`, `504 CHAT_TIMEOUT`).
+  - `POST /api/chat` (non-streaming) with PostgreSQL checkpoint persistence (`langgraph_checkpoints` schema, `CHECKPOINTER_AUTO_SETUP=false` in `staging`/`production`), per-conversation DB turn lease (`409 CONVERSATION_BUSY`), and per-turn timeout (`AGENT_TURN_TIMEOUT_SECONDS`, `504 CHAT_TIMEOUT`).
   - `AuthenticatedMCPClient` (`httpx2`, exact 8-tool allowlist, read 1-retry / write 0-retry, secret stripping).
-  - Multi-turn discovery, menu filtering, cart management, checkout preview, **explicit separate-turn confirmation** for order placement and cancellation, order tracking, rejection, high-value warning (`> ₹2,000.00`), and Fernet-encrypted `agent_pending_previews` vault with composite ownership FKs and 6-state lease & reconciliation lifecycle (`available`, `leased`, `reconciliation_required`, `consumed`, `cancelled`, `superseded`).
+  - Multi-turn discovery, menu filtering, positional/follow-up context, read-only dish info (`dish_info` node), cart management, checkout preview, **explicit separate-turn confirmation** for order placement and cancellation, order tracking, rejection, high-value warning (`> ₹2,000.00`), and Fernet-encrypted `agent_pending_previews` vault with composite ownership FKs and 6-state lease & reconciliation lifecycle (`available`, `leased`, `reconciliation_required`, `consumed`, `cancelled`, `superseded`).
   - Prompt-injection red-team hardening (`<untrusted_data>` framing, catalog description stripping, label sanitization, raw-message delivery-address override guard, Unicode zero-width/BiDi spoofing rejection) and `DEBUG`-level secret log redaction.
-- **Maintenance & Smoke Scripts:** `backend/scripts/purge_expired_data.py` (dry-run default, `--execute`, `--batch-size`, `--retention-hours`, `--allow-non-test`) and `backend/scripts/perf_smoke.py` (opt-in local HTTP/MCP init timing; zero Gemini calls).
+- **Maintenance, Provisioning & Backup Templates:** `backend/scripts/setup_checkpointer.py` (least-privilege pre-provisioning & `--verify-only`), `backend/scripts/purge_expired_data.py` (dry-run default, `--execute`, `--batch-size`, `--retention-hours`, `--prune-orphaned-checkpoints`, `--allow-non-test`), `backend/scripts/perf_smoke.py` (opt-in local HTTP/MCP init timing; zero Gemini calls), and `deploy/scripts/backup_postgres.sh` / `verify_restore_postgres.sh` (operational templates requiring external storage/scheduling).
 
-### Planned / Deferred
-- **Web Frontend:** Next.js + TypeScript interface under `apps/web/`.
-- **Live Gemini Evaluation:** Opt-in harness exists under `evals/`; real Gemini API key and live run remain deferred.
+### Planned / Deferred / External Prerequisites
+- **Live Cloud Deployment & Verification:** Real domain, TLS/ACME, host Docker image builds, `caddy validate`, `sh -n`, live >30s `/api/chat` staging test, automated off-host encrypted backups + `*_restore_test` drill, and external monitoring/alerting.
+- **Live Gemini Evaluation:** Opt-in harness exists under `evals/` (`CORE-30` and `Original-40` deterministic baselines recorded); live run of `live_gemini_suite.json` remains deferred.
 - **Distributed Redis Deployment:** Optional `RATE_LIMIT_BACKEND=redis` integration is implemented in code, but the `redis` Python client package is not pinned in `backend/requirements.txt` and is deferred to the distributed deployment stage (in-memory rate limiting remains default).
-- **Payments & Streaming Chat:** Payment/refund processing and streaming SSE responses.
+- **Payments, Email Verification & Streaming Chat:** Payment/refund processing, email verification on registration, real-world restaurant/delivery webhooks, and streaming SSE responses.
 
 ## Technology Stack
 
@@ -40,13 +41,13 @@ Traditional food ordering interfaces require manual browsing, filtering, and mul
 | --- | --- | --- |
 | Backend | Python 3.13 + FastAPI + Uvicorn | Implemented |
 | Database | PostgreSQL 16 (`postgres:16-alpine`) | Implemented |
-| ORM & Migrations | SQLAlchemy 2.x + Alembic (`0001`–`0007`) | Implemented (0007 live run pending) |
+| ORM & Migrations | SQLAlchemy 2.x + Alembic (`0001`–`0007`) | Implemented |
 | Validation & Settings | Pydantic v2 / `pydantic-settings` | Implemented |
 | MCP Server & Client | Official Python MCP SDK (`mcp==2.4.1`) | Implemented |
 | AI Orchestration | LangGraph (`1.3.6`) + PostgreSQL checkpointer | Implemented |
 | LLM | Google Gemini (`langchain-google-genai`, `google-genai`) | Implemented |
-| Testing | Pytest + `httpx` / `httpx2` | Implemented |
-| Frontend | Next.js + TypeScript | Planned |
+| Testing | Pytest + `httpx` / `httpx2` + Vitest / RTL | Implemented |
+| Frontend | Next.js 15 App Router + TypeScript + Tailwind CSS v4 | Implemented (`apps/web/`) |
 
 ## Local Setup & Quickstart (Windows PowerShell)
 
@@ -142,8 +143,9 @@ These are future integration requirements that may require additional applicatio
 - **Confirmation safety:** Preview requests never place orders; model-generated booleans (`user_confirmed=true`) are rejected; confirmation requires an explicit affirmative reply in a separate turn verified deterministically against the raw message.
 - **Ambiguous writes & vault:** `place_order` is never retried automatically on transport failures. The `agent_pending_previews` vault uses atomic leases (`available → leased → consumed`) and holds uncertain outcomes in `reconciliation_required` (see runbook in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).
 - **Known limitations:**
-  - `POST /api/profiles` remains unauthenticated for Phase 3.3 eval-user provisioning compatibility.
-  - Cart item removal, cart clear, and quantity decreases are not in the 8-tool MCP contract (use REST `PUT`/`DELETE /api/cart/items/{id}`).
-  - `POST /api/chat` is non-streaming; tracking and cancelling already-placed orders use REST/MCP directly.
+  - `POST /api/profiles` and `POST /api/eval/token` are disabled by default (`403`) in `staging`/`production` unless explicitly enabled for legacy/evaluation provisioning.
+  - Cart item removal, cart clear, and quantity decreases are not in the 8-tool MCP contract (use REST `PUT`/`DELETE /api/cart/items/{id}`, or Genie Chat's `update_quantity`/`remove_item` nodes).
+  - `POST /api/chat` is non-streaming (supports restaurant/menu discovery, dish info, cart updates, checkout preview, order confirmation/rejection, tracking, and explicit-confirmation cancellation).
+  - Registration does not yet include email verification; BFF→backend calls currently share the `web` container's internal IP for backend per-IP rate limiting.
 
 See full guides in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/API.md](docs/API.md), and [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
