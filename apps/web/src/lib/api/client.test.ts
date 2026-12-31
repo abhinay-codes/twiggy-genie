@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { apiFetch } from "./client";
+import { apiFetch, DEFAULT_TIMEOUT_MS } from "./client";
 import { ApiError, normalizeApiError, normalizeNetworkError } from "./errors";
 
 function mockJsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}) {
@@ -97,5 +97,13 @@ describe("apiFetch & error normalization", () => {
     expect(timeoutErr.status).toBe(504);
     expect(timeoutErr.kind).toBe("timeout");
     expect(timeoutErr.code).toBe("REQUEST_TIMEOUT");
+  });
+
+  it("uses Render Free cold-start-tolerant default timeout with headroom over BFF", async () => {
+    expect(DEFAULT_TIMEOUT_MS).toBe(50_000);
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(mockJsonResponse({ ok: true }));
+    await apiFetch("/api/restaurants");
+    expect(timeoutSpy).toHaveBeenCalledWith(DEFAULT_TIMEOUT_MS);
   });
 });

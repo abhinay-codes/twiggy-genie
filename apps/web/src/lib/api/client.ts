@@ -11,7 +11,8 @@ export interface ApiResult<T> {
   requestId: string | null;
 }
 
-const DEFAULT_TIMEOUT_MS = 30_000;
+// 50s default gives 5s browser headroom above the 45s BFF backend timeout.
+export const DEFAULT_TIMEOUT_MS = 50_000;
 
 export function generateRequestId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {

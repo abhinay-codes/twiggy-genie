@@ -14,6 +14,9 @@ import {
 } from "@/lib/schemas/chat";
 import type { ChatResponse } from "@/types/api";
 
+// Match CHAT_BFF_TIMEOUT_MS (60s) on serverless platforms such as Vercel.
+export const maxDuration = 60;
+
 export async function POST(request: Request) {
   const requestId = getSafeRequestId(request);
   const csrfError = enforceCsrf(request, requestId);

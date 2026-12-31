@@ -20,7 +20,8 @@ export interface BackendFetchResult<T> {
   requestId: string | null;
 }
 
-const DEFAULT_BACKEND_TIMEOUT_MS = 30_000;
+// 45s default gives headroom for Render Free cold starts while staying under Vercel's 60s limit.
+export const DEFAULT_BACKEND_TIMEOUT_MS = 45_000;
 
 /**
  * Server-only helper for Next.js BFF Route Handlers and Server Components calling FastAPI.
