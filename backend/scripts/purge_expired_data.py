@@ -21,7 +21,7 @@ from pathlib import Path
 import sys
 from urllib.parse import urlparse
 
-from sqlalchemy import and_, delete, exists, func, or_, select
+from sqlalchemy import and_, delete, exists, func, or_, select, text
 from sqlalchemy.orm import Session
 
 # Ensure `backend/` is importable when run directly as a script.
@@ -29,6 +29,7 @@ _BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
+from app.agent.config import validate_schema_name
 from app.core.config import get_settings
 from app.core.database import create_db_engine, create_session_factory
 from app.models.agent import AgentConversation, AgentPendingPreview
@@ -39,6 +40,11 @@ from app.models.user import AuthToken
 DEFAULT_BATCH_SIZE = 500
 DEFAULT_RETENTION_HOURS = 24
 TERMINAL_PREVIEW_STATUSES: tuple[str, ...] = ("consumed", "cancelled", "superseded")
+CHECKPOINT_DATA_TABLES: tuple[str, ...] = (
+    "checkpoint_writes",
+    "checkpoint_blobs",
+    "checkpoints",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +57,7 @@ class PurgeReport:
     terminal_pending_previews: int
     order_previews: int
     agent_conversations: int
+    checkpoint_rows: int = 0
 
 
 def _validate_database_target(database_url: str, *, allow_non_test: bool) -> str:
@@ -143,12 +150,167 @@ def _delete_in_batches(
     return total
 
 
+def _existing_checkpoint_tables(session: Session, schema_name: str) -> list[str]:
+    """Return existing LangGraph checkpoint data tables in safe deletion order."""
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return []
+    safe_schema = validate_schema_name(schema_name)
+    found: list[str] = []
+    try:
+        for table in CHECKPOINT_DATA_TABLES:
+            reg = session.scalar(
+                text("SELECT to_regclass(:qualified)"),
+                {"qualified": f"{safe_schema}.{table}"},
+            )
+            if reg is not None:
+                found.append(table)
+    except Exception:
+        # Roll back so a failed probe never leaves the session in InFailedSqlTransaction.
+        try:
+            session.rollback()
+        except Exception:
+            pass
+        return []
+    return found
+
+
+def _count_checkpoints_for_threads(
+    session: Session,
+    *,
+    schema_name: str,
+    tables: list[str],
+    thread_ids: list[str],
+) -> int:
+    if not tables or not thread_ids:
+        return 0
+    safe_schema = validate_schema_name(schema_name)
+    total = 0
+    for table in tables:
+        stmt = text(
+            f'SELECT COUNT(*) FROM "{safe_schema}"."{table}" WHERE thread_id = ANY(:thread_ids)'
+        )
+        total += int(session.scalar(stmt, {"thread_ids": thread_ids}) or 0)
+    return total
+
+
+def _delete_checkpoints_for_threads(
+    session: Session,
+    *,
+    schema_name: str,
+    tables: list[str],
+    thread_ids: list[str],
+) -> int:
+    if not tables or not thread_ids:
+        return 0
+    safe_schema = validate_schema_name(schema_name)
+    total = 0
+    for table in tables:
+        stmt = text(
+            f'DELETE FROM "{safe_schema}"."{table}" WHERE thread_id = ANY(:thread_ids)'
+        )
+        result = session.execute(stmt, {"thread_ids": thread_ids})
+        total += int(result.rowcount or 0)
+    return total
+
+
+def _purge_conversations_and_checkpoints(
+    session: Session,
+    *,
+    condition,
+    batch_size: int,
+    checkpoint_schema: str,
+    checkpoint_tables: list[str],
+) -> tuple[int, int]:
+    """Delete checkpoints for each expired conversation batch strictly before the conversation row."""
+    convs_deleted = 0
+    ckpts_deleted = 0
+    while True:
+        ids = list(
+            session.scalars(
+                select(AgentConversation.conversation_id).where(condition).limit(batch_size)
+            ).all()
+        )
+        if not ids:
+            break
+        thread_ids = [str(cid) for cid in ids]
+        if checkpoint_tables:
+            ckpts_deleted += _delete_checkpoints_for_threads(
+                session,
+                schema_name=checkpoint_schema,
+                tables=checkpoint_tables,
+                thread_ids=thread_ids,
+            )
+        result = session.execute(
+            delete(AgentConversation).where(AgentConversation.conversation_id.in_(ids))
+        )
+        session.commit()
+        deleted = int(result.rowcount or 0)
+        convs_deleted += deleted
+        if deleted == 0:
+            break
+    return convs_deleted, ckpts_deleted
+
+
+def _prune_orphaned_checkpoints(
+    session: Session,
+    *,
+    execute: bool,
+    schema_name: str,
+    tables: list[str],
+    batch_size: int,
+) -> int:
+    """Optionally count or delete checkpoint thread_ids with no matching agent_conversations row."""
+    if not tables:
+        return 0
+    safe_schema = validate_schema_name(schema_name)
+    total = 0
+    for table in tables:
+        if not execute:
+            stmt = text(
+                f'SELECT COUNT(*) FROM "{safe_schema}"."{table}" c '
+                "WHERE NOT EXISTS ("
+                "  SELECT 1 FROM agent_conversations a "
+                "  WHERE a.conversation_id::text = c.thread_id"
+                ")"
+            )
+            total += int(session.scalar(stmt) or 0)
+            continue
+
+        while True:
+            select_stmt = text(
+                f'SELECT DISTINCT c.thread_id FROM "{safe_schema}"."{table}" c '
+                "WHERE NOT EXISTS ("
+                "  SELECT 1 FROM agent_conversations a "
+                "  WHERE a.conversation_id::text = c.thread_id"
+                ") "
+                "LIMIT :batch_size"
+            )
+            orphan_ids = list(
+                session.scalars(select_stmt, {"batch_size": batch_size}).all()
+            )
+            if not orphan_ids:
+                break
+            del_stmt = text(
+                f'DELETE FROM "{safe_schema}"."{table}" WHERE thread_id = ANY(:thread_ids)'
+            )
+            res = session.execute(del_stmt, {"thread_ids": orphan_ids})
+            session.commit()
+            deleted = int(res.rowcount or 0)
+            total += deleted
+            if deleted == 0:
+                break
+    return total
+
+
 def purge_expired_data(
     session: Session,
     *,
     execute: bool = False,
     batch_size: int = DEFAULT_BATCH_SIZE,
     retention_hours: int = DEFAULT_RETENTION_HOURS,
+    checkpoint_schema: str | None = None,
+    prune_orphaned_checkpoints: bool = False,
     now: datetime | None = None,
 ) -> PurgeReport:
     """Count or delete expired non-financial records in bounded, idempotent batches."""
@@ -159,6 +321,13 @@ def purge_expired_data(
 
     check_time = now.astimezone(UTC) if now is not None else datetime.now(UTC)
     cutoff = check_time - timedelta(hours=retention_hours)
+    safe_schema = validate_schema_name(
+        checkpoint_schema
+        if checkpoint_schema is not None
+        else get_settings().agent_checkpoint_schema
+    )
+    checkpoint_tables = _existing_checkpoint_tables(session, safe_schema)
+    conv_cond = _agent_conversation_filter(cutoff, check_time)
 
     if not execute:
         tok_count = int(
@@ -183,12 +352,32 @@ def purge_expired_data(
         )
         conv_count = int(
             session.scalar(
-                select(func.count(AgentConversation.conversation_id)).where(
-                    _agent_conversation_filter(cutoff, check_time)
-                )
+                select(func.count(AgentConversation.conversation_id)).where(conv_cond)
             )
             or 0
         )
+        ckpt_count = 0
+        if checkpoint_tables and conv_count > 0:
+            eligible_ids = [
+                str(cid)
+                for cid in session.scalars(
+                    select(AgentConversation.conversation_id).where(conv_cond)
+                ).all()
+            ]
+            ckpt_count = _count_checkpoints_for_threads(
+                session,
+                schema_name=safe_schema,
+                tables=checkpoint_tables,
+                thread_ids=eligible_ids,
+            )
+        if prune_orphaned_checkpoints and checkpoint_tables:
+            ckpt_count += _prune_orphaned_checkpoints(
+                session,
+                execute=False,
+                schema_name=safe_schema,
+                tables=checkpoint_tables,
+                batch_size=batch_size,
+            )
         return PurgeReport(
             dry_run=True,
             cutoff=cutoff,
@@ -196,9 +385,11 @@ def purge_expired_data(
             terminal_pending_previews=ap_count,
             order_previews=op_count,
             agent_conversations=conv_count,
+            checkpoint_rows=ckpt_count,
         )
 
-    # Order matters: terminal vault rows first so unreferenced order_previews can follow.
+    # Order matters: terminal vault rows first so unreferenced order_previews can follow,
+    # then checkpoint rows for expired conversations strictly before deleting conversation rows.
     tok_deleted = _delete_in_batches(
         session,
         model=AuthToken,
@@ -220,13 +411,21 @@ def purge_expired_data(
         condition=_order_preview_filter(cutoff),
         batch_size=batch_size,
     )
-    conv_deleted = _delete_in_batches(
+    conv_deleted, ckpt_deleted = _purge_conversations_and_checkpoints(
         session,
-        model=AgentConversation,
-        pk_col=AgentConversation.conversation_id,
-        condition=_agent_conversation_filter(cutoff, check_time),
+        condition=conv_cond,
         batch_size=batch_size,
+        checkpoint_schema=safe_schema,
+        checkpoint_tables=checkpoint_tables,
     )
+    if prune_orphaned_checkpoints and checkpoint_tables:
+        ckpt_deleted += _prune_orphaned_checkpoints(
+            session,
+            execute=True,
+            schema_name=safe_schema,
+            tables=checkpoint_tables,
+            batch_size=batch_size,
+        )
     return PurgeReport(
         dry_run=False,
         cutoff=cutoff,
@@ -234,6 +433,7 @@ def purge_expired_data(
         terminal_pending_previews=ap_deleted,
         order_previews=op_deleted,
         agent_conversations=conv_deleted,
+        checkpoint_rows=ckpt_deleted,
     )
 
 
@@ -272,6 +472,17 @@ def main(argv: list[str] | None = None) -> int:
         default=False,
         help="Required to run against a database whose name does not end with '_test'.",
     )
+    parser.add_argument(
+        "--checkpoint-schema",
+        default=None,
+        help="Override AGENT_CHECKPOINT_SCHEMA for checkpoint retention cleanup.",
+    )
+    parser.add_argument(
+        "--prune-orphaned-checkpoints",
+        action="store_true",
+        default=False,
+        help="Also count/delete checkpoint thread_ids with no matching agent_conversations row.",
+    )
     args = parser.parse_args(argv)
 
     database_url = get_settings().database_url
@@ -287,6 +498,8 @@ def main(argv: list[str] | None = None) -> int:
                 execute=args.execute,
                 batch_size=args.batch_size,
                 retention_hours=args.retention_hours,
+                checkpoint_schema=args.checkpoint_schema,
+                prune_orphaned_checkpoints=args.prune_orphaned_checkpoints,
             )
     finally:
         engine.dispose()
@@ -297,7 +510,8 @@ def main(argv: list[str] | None = None) -> int:
         f"auth_tokens={report.auth_tokens} "
         f"terminal_pending_previews={report.terminal_pending_previews} "
         f"order_previews={report.order_previews} "
-        f"agent_conversations={report.agent_conversations}"
+        f"agent_conversations={report.agent_conversations} "
+        f"checkpoint_rows={report.checkpoint_rows}"
     )
     return 0
 

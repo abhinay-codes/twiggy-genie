@@ -21,6 +21,26 @@ DEFAULT_MCP_ALLOWED_ORIGINS: tuple[str, ...] = (
     "http://localhost:*",
     "http://[::1]:*",
 )
+_PLACEHOLDER_SECRET_MARKERS: tuple[str, ...] = (
+    "replace_with",
+    "replace-with",
+    "placeholder",
+    "changeme",
+    "change-me",
+    "change_me",
+    "your-secret",
+    "your_secret",
+    "example-secret",
+    "example_secret",
+    "insert-secret",
+    "insert_secret",
+)
+
+
+def _is_placeholder_secret(raw: str) -> bool:
+    """Return True when a secret value contains an obvious template placeholder marker."""
+    lowered = raw.strip().lower()
+    return any(marker in lowered for marker in _PLACEHOLDER_SECRET_MARKERS)
 
 
 def _parse_str_list(value: object) -> list[str]:
@@ -47,6 +67,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     app_name: str = Field(default="Twiggy Genie API", min_length=1)
@@ -71,6 +92,7 @@ class Settings(BaseSettings):
     db_echo: bool = False
     checkpointer_pool_min_size: int = Field(default=1, ge=1, le=20)
     checkpointer_pool_max_size: int = Field(default=4, ge=1, le=50)
+    checkpointer_auto_setup: bool = False
 
     # Checkout & ETA defaults (MVP recommendations from PHYSICAL_SCHEMA_DESIGN.md Section 14)
     preview_ttl_seconds: int = Field(default=600, ge=60, le=3600)
@@ -366,6 +388,74 @@ class Settings(BaseSettings):
         if "metrics_enabled" in self.model_fields_set:
             return self.metrics_enabled
         return self.app_env in ("development", "testing")
+
+    @property
+    def checkpointer_auto_setup_enabled(self) -> bool:
+        """Return whether LangGraph checkpointer DDL may run automatically at runtime.
+
+        - Explicit `CHECKPOINTER_AUTO_SETUP` always wins.
+        - Otherwise enabled only in `development`/`testing`; defaults to `False`
+          in `staging`/`production` so runtime DB roles stay least-privilege.
+        """
+        if "checkpointer_auto_setup" in self.model_fields_set:
+            return self.checkpointer_auto_setup
+        return self.app_env in ("development", "testing")
+
+    def validate_production_secrets(self) -> None:
+        """Fail fast at startup when required secrets are absent or placeholders in staging/production.
+
+        - `HIGH_VALUE_HMAC_SECRET` is required (>= 32 chars, already enforced by field validator).
+        - `HIGH_VALUE_HMAC_PREVIOUS_SECRET`, if set for rotation, must not be a placeholder.
+        - `AGENT_SECRET_ENCRYPTION_KEY` is required (valid Fernet key, already enforced by field
+          validator) because the LangGraph chat preview-secret vault is enabled.
+        - Error messages name only the variable, never its value.
+        """
+        if self.app_env not in ("staging", "production"):
+            return
+
+        errors: list[str] = []
+
+        hmac_secret = (
+            self.high_value_hmac_secret.get_secret_value().strip()
+            if self.high_value_hmac_secret is not None
+            else ""
+        )
+        if not hmac_secret:
+            errors.append(
+                "HIGH_VALUE_HMAC_SECRET is required in staging and production environments."
+            )
+        elif _is_placeholder_secret(hmac_secret):
+            errors.append(
+                "HIGH_VALUE_HMAC_SECRET must not use a placeholder value in staging or production."
+            )
+
+        hmac_prev = (
+            self.high_value_hmac_previous_secret.get_secret_value().strip()
+            if self.high_value_hmac_previous_secret is not None
+            else ""
+        )
+        if hmac_prev and _is_placeholder_secret(hmac_prev):
+            errors.append(
+                "HIGH_VALUE_HMAC_PREVIOUS_SECRET must not use a placeholder value in staging or production."
+            )
+
+        vault_key = (
+            self.agent_secret_encryption_key.get_secret_value().strip()
+            if self.agent_secret_encryption_key is not None
+            else ""
+        )
+        if not vault_key:
+            errors.append(
+                "AGENT_SECRET_ENCRYPTION_KEY is required in staging and production environments "
+                "because the chat preview-secret vault is enabled."
+            )
+        elif _is_placeholder_secret(vault_key):
+            errors.append(
+                "AGENT_SECRET_ENCRYPTION_KEY must not use a placeholder value in staging or production."
+            )
+
+        if errors:
+            raise ValueError("Production secret validation failed: " + " ".join(errors))
 
 
 @lru_cache(maxsize=1)

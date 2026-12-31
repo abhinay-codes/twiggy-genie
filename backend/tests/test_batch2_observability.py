@@ -426,3 +426,97 @@ def test_metrics_endpoint_enabled_in_dev_and_disabled_in_prod(
         assert "twiggy_http_requests_total" in r_prod_on.text
     finally:
         get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# 5. F7.6 diagnostic coverage: dish_info node, readiness failures & trace safety
+# ---------------------------------------------------------------------------
+
+
+def test_agent_node_metrics_preserve_dish_info_and_bound_unknown() -> None:
+    reg = MetricsRegistry()
+    reg.record_agent_node(node_name="dish_info", duration_seconds=0.042, ok=True)
+    reg.record_agent_node(node_name="dish_info", duration_seconds=0.015, ok=False)
+    reg.record_agent_node(node_name="unlisted_dynamic_node", duration_seconds=0.01, ok=True)
+
+    text = reg.render_prometheus()
+    assert 'twiggy_agent_node_duration_seconds_count{node="dish_info"} 2' in text
+    assert 'twiggy_agent_node_errors_total{node="dish_info"} 1' in text
+    assert 'twiggy_agent_node_duration_seconds_count{node="other"} 1' in text
+    assert "unlisted_dynamic_node" not in text
+
+
+def test_readiness_failure_metrics_bounded_and_wired_to_ready_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import get_settings
+    from app.core.database import get_db
+
+    reg = MetricsRegistry()
+    reg.record_readiness_failure(dependency="database")
+    reg.record_readiness_failure(dependency="redis")
+    reg.record_readiness_failure(dependency="secret_dependency_name")
+
+    text = reg.render_prometheus()
+    assert "# TYPE twiggy_readiness_failures_total counter" in text
+    assert 'twiggy_readiness_failures_total{dependency="database"} 1' in text
+    assert 'twiggy_readiness_failures_total{dependency="redis"} 1' in text
+    assert 'twiggy_readiness_failures_total{dependency="other"} 1' in text
+    assert "secret_dependency_name" not in text
+
+    reg.reset()
+    assert "twiggy_readiness_failures_total" not in reg.render_prometheus()
+
+    # Verify /ready increments database failure counter when DB probe returns False
+    monkeypatch.setenv("APP_ENV", "testing")
+    monkeypatch.delenv("METRICS_ENABLED", raising=False)
+    get_settings.cache_clear()
+    try:
+        application = create_app()
+        application.dependency_overrides[get_db] = lambda: object()
+        monkeypatch.setattr("app.main.check_database_connection", lambda _db: False)
+        client = TestClient(application)
+        r_ready = client.get("/ready", headers={"X-Request-ID": "ready-fail-1"})
+        assert r_ready.status_code == 503
+        assert r_ready.json() == {"status": "not_ready", "database": "unavailable"}
+        assert r_ready.headers["x-request-id"] == "ready-fail-1"
+
+        r_metrics = client.get("/metrics")
+        assert r_metrics.status_code == 200
+        assert 'twiggy_readiness_failures_total{dependency="database"} 1' in r_metrics.text
+    finally:
+        get_settings.cache_clear()
+
+
+def test_mcp_emit_trace_ignores_callback_error_and_records_metric() -> None:
+    from app.agent.mcp_client import AuthenticatedMCPClient, MCPToolTraceEvent
+    from app.core.observability import get_metrics_registry, set_metrics_registry
+
+    previous_registry = get_metrics_registry()
+    reg = MetricsRegistry()
+    set_metrics_registry(reg)
+    try:
+        def _boom(_event: MCPToolTraceEvent) -> None:
+            raise RuntimeError("trace sink down")
+
+        client = AuthenticatedMCPClient(
+            mcp_server_url="http://127.0.0.1:8000/mcp",
+            bearer_token="tg_dummy_nonsecret_token_for_unit_test",
+            trace_callback=_boom,
+        )
+        event = MCPToolTraceEvent(
+            tool_name="search_restaurants",
+            is_write=False,
+            duration_ms=25.0,
+            ok=True,
+            error_code=None,
+            attempt=1,
+            retried=False,
+        )
+        # Must not raise even though trace_callback raises
+        client._emit_trace(event)
+
+        text = reg.render_prometheus()
+        assert 'twiggy_mcp_tool_calls_total{side="client",tool="search_restaurants",outcome="ok"} 1' in text
+    finally:
+        set_metrics_registry(previous_registry)

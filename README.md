@@ -99,6 +99,45 @@ cd backend
 .\.venv\Scripts\python.exe scripts\perf_smoke.py --base-url http://127.0.0.1:8000 --requests 20 --concurrency 5
 ```
 
+## Future Enhancements & Requirements — Real-World Order Tracking
+
+Genuine, real-world order-status tracking requires external operational systems beyond the current backend order state machine. The following requirements describe future integrations rather than implemented functionality:
+
+### A. Restaurant Order Management Integration
+- Restaurants will need an order-management system, POS integration, or dedicated order queue/display screen.
+- The restaurant should receive incoming orders and manage kitchen preparation.
+- Restaurant staff or the connected system should update statuses such as **Preparing** and **Ready for Pickup**.
+- Status updates should reach Twiggy Genie through authenticated APIs or webhooks.
+
+### B. Delivery Partner Integration
+- A separate delivery-agent application or integration with an existing delivery platform will be required.
+- When a delivery agent collects an order, the delivery application should send a verified pickup event.
+- Twiggy Genie should then update the order to **Out for Delivery**.
+- Once the delivery agent confirms successful delivery, the system should update the order to **Delivered**.
+
+### C. Backend and Event Architecture
+- Authenticated event communication between restaurant/delivery systems and Twiggy Genie.
+- Event payload validation and duplicate-event prevention (idempotency).
+- Strict order-status transition validation enforced by the backend state machine.
+- Persistent status history and audit trail.
+- Customer notifications when meaningful status changes occur.
+- Integration failure handling and retry mechanisms.
+
+### D. Optional Demonstration Mode
+- A configurable, time-based status simulation could be introduced for demonstrations or testing.
+- Simulated status changes must be clearly distinguished from actual restaurant and delivery-agent confirmations.
+- Simulated events must never be represented as genuine delivery activity.
+
+### E. Current Scope and Limitations
+The current project does **not** implement:
+- Restaurant POS or order queue/display integration.
+- A restaurant staff application.
+- A delivery-agent application.
+- Live delivery-partner integration.
+- Verified real-world preparation, pickup, or delivery events.
+
+These are future integration requirements that may require additional applications, infrastructure, APIs, and operational partnerships. Payment and refund processing also remain unimplemented.
+
 ## Security, Confirmation & Known Limitations
 - **Confirmation safety:** Preview requests never place orders; model-generated booleans (`user_confirmed=true`) are rejected; confirmation requires an explicit affirmative reply in a separate turn verified deterministically against the raw message.
 - **Ambiguous writes & vault:** `place_order` is never retried automatically on transport failures. The `agent_pending_previews` vault uses atomic leases (`available → leased → consumed`) and holds uncertain outcomes in `reconciliation_required` (see runbook in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)).

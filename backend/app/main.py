@@ -86,6 +86,7 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        get_settings().validate_production_secrets()
         async with mcp_runtime.session_manager.run():
             try:
                 yield
@@ -104,10 +105,14 @@ def create_app() -> FastAPI:
                     except Exception:
                         pass
 
+    is_prod = settings.app_env == "production"
     application = FastAPI(
         title=settings.app_name,
         debug=settings.debug,
         lifespan=lifespan,
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
     )
     app_ref["app"] = application
     application.state.mcp_runtime = mcp_runtime
@@ -209,6 +214,8 @@ def create_app() -> FastAPI:
     async def ready(db: Session = Depends(get_db)) -> JSONResponse:
         """Readiness probe checking PostgreSQL and optional Redis rate-limit backend."""
         db_ok = await anyio.to_thread.run_sync(check_database_connection, db)
+        if not db_ok:
+            metrics_registry.record_readiness_failure(dependency="database")
         current_settings = get_settings()
         redis_required = current_settings.rate_limit_backend == "redis"
         limiter = getattr(application.state, "rate_limiter", None)
@@ -219,6 +226,8 @@ def create_app() -> FastAPI:
                 redis_ok = bool(await anyio.to_thread.run_sync(ping_fn))
             else:
                 redis_ok = False
+            if not redis_ok:
+                metrics_registry.record_readiness_failure(dependency="redis")
             redis_status = "ok" if redis_ok else "unavailable"
         else:
             redis_ok = True

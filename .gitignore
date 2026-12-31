@@ -14,16 +14,21 @@ __pycache__/
 .env
 .env.*
 !.env.example
+!.env.production.example
 *.pem
 *.key
+*.crt
+*.p12
+*.pfx
 secrets/
 
 # Node.js
 node_modules/
 
-# Next.js build output
+# Next.js & TypeScript build output
 .next/
 out/
+*.tsbuildinfo
 
 # IDE & editor temporary files
 .vscode/
@@ -61,6 +66,14 @@ dist/
 *.egg-info/
 *.egg
 .eggs/
+
+# Local database dumps & backup artifacts
+*.dump
+*.dump.age
+*.dump.gpg
+*.sql.gz
+*.sha256
+*.bak
 
 # Local challenge dataset - redistribution rights not established
 /dataset/raw/

@@ -1151,12 +1151,29 @@ class AsyncBridgeCheckpointer(BaseCheckpointSaver):
         return await anyio.to_thread.run_sync(lambda: self._sync.delete_thread(thread_id))
 
 
+REQUIRED_CHECKPOINT_TABLES: tuple[str, ...] = (
+    "checkpoint_migrations",
+    "checkpoints",
+    "checkpoint_blobs",
+    "checkpoint_writes",
+)
+EXPECTED_CHECKPOINT_MIGRATION_VERSION: int = len(PostgresSaver.MIGRATIONS) - 1
+DEFAULT_CHECKPOINTER_CLOSE_TIMEOUT_SECONDS: float = 5.0
+
+
 class PostgresCheckpointerManager:
     """Manages a synchronous `PostgresSaver` bound to an isolated PostgreSQL schema.
 
     Uses synchronous `psycopg_pool.ConnectionPool` (avoiding Windows
     `ProactorEventLoop` / `psycopg` async conflicts) with `run_in_thread()` for
     non-blocking invocation from async FastAPI routes.
+
+    Least-privilege behavior:
+    - Always verifies schema/table readiness read-only before opening the pool.
+    - When all required tables and migration version are already present, skips
+      ALL DDL so runtime DB roles only need `USAGE` + `SELECT/INSERT/UPDATE/DELETE`.
+    - When schema is missing or outdated, runs DDL ONLY if `auto_setup` is enabled
+      (default `True` in dev/test, `False` in staging/production).
     """
 
     def __init__(
@@ -1166,6 +1183,11 @@ class PostgresCheckpointerManager:
         schema_name: str | None = None,
         min_size: int | None = None,
         max_size: int | None = None,
+        connect_timeout_seconds: int | None = None,
+        statement_timeout_ms: int | None = None,
+        pool_timeout_seconds: float | None = None,
+        pool_recycle_seconds: float | None = None,
+        auto_setup: bool | None = None,
     ) -> None:
         cfg: AgentRuntimeConfig = get_agent_config()
         app_settings = get_settings()
@@ -1187,21 +1209,122 @@ class PostgresCheckpointerManager:
             raise ValueError("Invalid checkpointer pool bounds; expected 1 <= min_size <= max_size.")
         self._min_size = eff_min
         self._max_size = eff_max
+        self._connect_timeout_seconds = int(
+            connect_timeout_seconds
+            if connect_timeout_seconds is not None
+            else app_settings.db_connect_timeout_seconds
+        )
+        self._statement_timeout_ms = int(
+            statement_timeout_ms
+            if statement_timeout_ms is not None
+            else app_settings.db_statement_timeout_ms
+        )
+        self._pool_timeout_seconds = float(
+            pool_timeout_seconds
+            if pool_timeout_seconds is not None
+            else app_settings.db_pool_timeout
+        )
+        self._pool_recycle_seconds = float(
+            pool_recycle_seconds
+            if pool_recycle_seconds is not None
+            else app_settings.db_pool_recycle
+        )
+        self._auto_setup = (
+            bool(auto_setup)
+            if auto_setup is not None
+            else app_settings.checkpointer_auto_setup_enabled
+        )
         self._lock = threading.Lock()
         self._pool: ConnectionPool | None = None
         self._saver: PostgresSaver | None = None
 
-    def _ensure_schema_exists(self) -> None:
-        with psycopg.connect(self.dsn, autocommit=True) as conn:
+    def _runtime_conn_kwargs(self) -> dict[str, Any]:
+        return {
+            "autocommit": True,
+            "prepare_threshold": 0,
+            "connect_timeout": self._connect_timeout_seconds,
+            "row_factory": dict_row,
+            "options": (
+                f"-c search_path={self.schema_name},public "
+                f"-c statement_timeout={self._statement_timeout_ms}"
+            ),
+        }
+
+    def verify_schema_ready(self) -> tuple[bool, list[str], int | None]:
+        """Read-only check confirming required checkpointer tables and migration version exist."""
+        with psycopg.connect(
+            self.dsn,
+            autocommit=True,
+            connect_timeout=self._connect_timeout_seconds,
+            options=f"-c statement_timeout={self._statement_timeout_ms}",
+        ) as conn:
+            with conn.cursor() as cur:
+                missing: list[str] = []
+                for table_name in REQUIRED_CHECKPOINT_TABLES:
+                    qualified = f"{self.schema_name}.{table_name}"
+                    cur.execute("SELECT to_regclass(%s)", (qualified,))
+                    row = cur.fetchone()
+                    if row is None or row[0] is None:
+                        missing.append(table_name)
+                if missing:
+                    return False, missing, None
+
+                cur.execute(
+                    sql.SQL("SELECT COALESCE(MAX(v), -1) FROM {}.{}").format(
+                        sql.Identifier(self.schema_name),
+                        sql.Identifier("checkpoint_migrations"),
+                    )
+                )
+                ver_row = cur.fetchone()
+                version = int(ver_row[0]) if ver_row is not None and ver_row[0] is not None else -1
+                return version >= EXPECTED_CHECKPOINT_MIGRATION_VERSION, [], version
+
+    def _provision_schema(self) -> None:
+        """Create schema and run `PostgresSaver.setup()` on a dedicated migration connection.
+
+        Omits runtime `statement_timeout` so `CREATE INDEX CONCURRENTLY` does not abort mid-build.
+        """
+        with psycopg.connect(
+            self.dsn,
+            autocommit=True,
+            connect_timeout=self._connect_timeout_seconds,
+            prepare_threshold=0,
+            row_factory=dict_row,
+        ) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(
                         sql.Identifier(self.schema_name)
                     )
                 )
+                cur.execute(
+                    sql.SQL("SET search_path TO {}, public").format(
+                        sql.Identifier(self.schema_name)
+                    )
+                )
+            PostgresSaver(conn).setup()
+
+    def _open_runtime_pool(self) -> tuple[ConnectionPool, PostgresSaver]:
+        pool_kwargs: dict[str, Any] = {
+            "conninfo": self.dsn,
+            "min_size": self._min_size,
+            "max_size": self._max_size,
+            "timeout": self._pool_timeout_seconds,
+            "kwargs": self._runtime_conn_kwargs(),
+            "open": True,
+        }
+        if self._pool_recycle_seconds > 0:
+            pool_kwargs["max_lifetime"] = self._pool_recycle_seconds
+        pool = ConnectionPool(**pool_kwargs)
+        try:
+            saver = PostgresSaver(pool)
+        except Exception:
+            pool.close(timeout=DEFAULT_CHECKPOINTER_CLOSE_TIMEOUT_SECONDS)
+            raise
+        return pool, saver
 
     def setup(self) -> PostgresSaver:
-        """Create the isolated schema, open the connection pool, and run saver migrations."""
+        """Verify or provision the isolated schema, then open the bounded runtime pool."""
         if self._saver is not None:
             return self._saver
 
@@ -1209,27 +1332,25 @@ class PostgresCheckpointerManager:
             if self._saver is not None:
                 return self._saver
 
-            self._ensure_schema_exists()
-            conn_kwargs: dict[str, Any] = {
-                "autocommit": True,
-                "prepare_threshold": 0,
-                "row_factory": dict_row,
-                "options": f"-c search_path={self.schema_name},public",
-            }
-            pool = ConnectionPool(
-                conninfo=self.dsn,
-                min_size=self._min_size,
-                max_size=self._max_size,
-                kwargs=conn_kwargs,
-                open=True,
-            )
-            try:
-                saver = PostgresSaver(pool)
-                saver.setup()
-            except Exception:
-                pool.close()
-                raise
+            ready, missing, version = self.verify_schema_ready()
+            if not ready:
+                if not self._auto_setup:
+                    detail = (
+                        f"missing tables: {', '.join(missing)}"
+                        if missing
+                        else (
+                            f"schema version {version} < expected "
+                            f"{EXPECTED_CHECKPOINT_MIGRATION_VERSION}"
+                        )
+                    )
+                    raise RuntimeError(
+                        f"LangGraph checkpoint schema '{self.schema_name}' is not provisioned "
+                        f"({detail}). Run 'python scripts/setup_checkpointer.py' with a "
+                        "migration-privileged DB role before starting the application."
+                    )
+                self._provision_schema()
 
+            pool, saver = self._open_runtime_pool()
             self._pool = pool
             self._saver = saver
             return saver
@@ -1270,12 +1391,14 @@ class PostgresCheckpointerManager:
         """Execute a synchronous graph/checkpointer call off the async event loop."""
         return await anyio.to_thread.run_sync(fn)
 
-    def close(self) -> None:
-        """Close the underlying connection pool cleanly."""
-        if self._pool is not None:
-            self._pool.close()
+    def close(self, *, timeout: float = DEFAULT_CHECKPOINTER_CLOSE_TIMEOUT_SECONDS) -> None:
+        """Close the underlying connection pool cleanly with a bounded shutdown timeout."""
+        with self._lock:
+            pool = self._pool
             self._pool = None
-        self._saver = None
+            self._saver = None
+        if pool is not None:
+            pool.close(timeout=timeout)
 
     def __enter__(self) -> PostgresCheckpointerManager:
         self.setup()

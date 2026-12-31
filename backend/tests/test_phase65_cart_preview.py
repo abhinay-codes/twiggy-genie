@@ -488,6 +488,93 @@ def test_mcp_write_error_and_multi_item_add_and_remove_limitation() -> None:
     assert "added " not in r_err["messages"][-1].content.lower()
 
 
+def test_add_to_cart_reuses_authoritative_cart_response_without_redundant_view_cart() -> None:
+    graph = build_discovery_graph()
+    menu = [
+        {"id": "CPD1", "restaurant_id": "CP01", "name": "Paneer Tikka", "veg_type": "veg", "jain_friendly": True, "allergens": [], "price": 250.0},
+        {"id": "CPD2", "restaurant_id": "CP01", "name": "Dal Tadka", "veg_type": "veg", "jain_friendly": True, "allergens": [], "price": 180.0},
+    ]
+    fake = _RecordingFakeMCPClient(
+        {
+            "view_cart": [
+                {"items": [], "version": 0, "subtotal": 0.0, "restaurant_id": None},
+            ],
+            "add_to_cart": [
+                {"items": [{"dish_id": "CPD1", "dish_name": "Paneer Tikka", "quantity": 1, "unit_price": 250.0, "line_total": 250.0}], "version": 1, "subtotal": 250.0, "restaurant_id": "CP01", "restaurant_name": "Paneer Palace"},
+                {"items": [{"dish_id": "CPD1", "dish_name": "Paneer Tikka", "quantity": 1, "unit_price": 250.0, "line_total": 250.0}, {"dish_id": "CPD2", "dish_name": "Dal Tadka", "quantity": 2, "unit_price": 180.0, "line_total": 360.0}], "version": 2, "subtotal": 610.0, "restaurant_id": "CP01", "restaurant_name": "Paneer Palace"},
+            ],
+        }
+    )
+    state = build_initial_state(
+        user_id=uuid4(),
+        conversation_id=uuid4(),
+        user_profile={"diet": "veg", "allergens": [], "city": "Bengaluru"},
+        messages=[HumanMessage(content="Add paneer tikka and 2 dal tadka")],
+    )
+    state["selected_restaurant"] = {"id": "CP01", "name": "Paneer Palace"}
+    state["menu_results"] = menu
+    res = asyncio.run(
+        graph.ainvoke(
+            state,
+            config={
+                "configurable": {
+                    "intent_extractor": _ScriptedExtractor(
+                        [
+                            ExtractedIntent(
+                                intent="add_to_cart",
+                                items=[
+                                    CartItemIntent(dish_query="paneer tikka", quantity=1),
+                                    CartItemIntent(dish_query="dal tadka", quantity=2),
+                                ],
+                            )
+                        ]
+                    ),
+                    "mcp_client_factory": lambda **_kw: fake,
+                    "_turn_scratch": {},
+                }
+            },
+        )
+    )
+    # Drops from 5 MCP round-trips to 3 when `add_to_cart` returns authoritative CartResponse.
+    assert [c[0] for c in fake.calls] == ["view_cart", "add_to_cart", "add_to_cart"]
+    assert res["cart_snapshot"]["subtotal"] == 610.0
+    assert res["cart_snapshot"]["version"] == 2
+
+
+def test_catalog_repositories_short_circuit_when_empty_or_offset_past_total() -> None:
+    from app.repositories import dish_repository, restaurant_repository
+
+    class _CountingSession:
+        def __init__(self, count: int) -> None:
+            self.count = count
+            self.scalar_calls = 0
+            self.scalars_calls = 0
+
+        def scalar(self, _stmt):
+            self.scalar_calls += 1
+            return self.count
+
+        def scalars(self, _stmt):
+            self.scalars_calls += 1
+            raise AssertionError("Should short-circuit without running items query!")
+
+    s_empty_rest = _CountingSession(0)
+    assert restaurant_repository.list_restaurants(s_empty_rest) == ([], 0)  # type: ignore[arg-type]
+    assert s_empty_rest.scalar_calls == 1 and s_empty_rest.scalars_calls == 0
+
+    s_past_rest = _CountingSession(5)
+    assert restaurant_repository.list_restaurants(s_past_rest, offset=5) == ([], 5)  # type: ignore[arg-type]
+    assert s_past_rest.scalar_calls == 1 and s_past_rest.scalars_calls == 0
+
+    s_empty_dish = _CountingSession(0)
+    assert dish_repository.list_restaurant_menu(s_empty_dish, restaurant_id="R001") == ([], 0)  # type: ignore[arg-type]
+    assert s_empty_dish.scalar_calls == 1 and s_empty_dish.scalars_calls == 0
+
+    s_past_dish = _CountingSession(10)
+    assert dish_repository.list_restaurant_menu(s_past_dish, restaurant_id="R001", offset=20) == ([], 10)  # type: ignore[arg-type]
+    assert s_past_dish.scalar_calls == 1 and s_past_dish.scalars_calls == 0
+
+
 # ---------------------------------------------------------------------------
 # Full live end-to-end integration: POST /api/chat + real /mcp + encrypted vault + PG 16
 # ---------------------------------------------------------------------------

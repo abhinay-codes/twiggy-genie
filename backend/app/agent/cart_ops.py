@@ -25,29 +25,44 @@ def resolve_dish_from_menu(
     dish_id: str | None = None,
     dish_query: str | None = None,
     item_index: int | None = None,
+    refers_to_last_dish: bool = False,
+    selected_restaurant_id: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Resolve a target dish strictly against verified `menu_results`.
 
     Returns `(dish, clarification_or_error_message)`.
-    Never invents dish IDs when no unique verified match exists.
+    Never invents dish IDs and never resolves against an unrelated restaurant's menu.
     """
-    if not menu_results:
+    scoped_menu = list(menu_results)
+    if selected_restaurant_id:
+        target_rest = str(selected_restaurant_id).strip().upper()
+        scoped_menu = [
+            d
+            for d in scoped_menu
+            if not d.get("restaurant_id")
+            or str(d.get("restaurant_id")).strip().upper() == target_rest
+        ]
+
+    if not scoped_menu:
         return None, (
-            "I don't have a restaurant menu loaded yet. Ask me to show a restaurant's "
-            "menu before adding dishes."
+            "I don't have a matching restaurant menu loaded yet. Ask me to show a "
+            "restaurant's menu before referring to a dish."
         )
 
+    if refers_to_last_dish:
+        return scoped_menu[-1], None
+
     if item_index is not None:
-        if 1 <= item_index <= len(menu_results):
-            return menu_results[item_index - 1], None
+        if 1 <= item_index <= len(scoped_menu):
+            return scoped_menu[item_index - 1], None
         return None, (
-            f"There are only {len(menu_results)} dish(es) in the current menu results. "
-            "Which dish number would you like to add?"
+            f"There are only {len(scoped_menu)} dish(es) in the current menu results. "
+            "Which dish number would you like?"
         )
 
     if dish_id:
         target_upper = dish_id.strip().upper()
-        for dish in menu_results:
+        for dish in scoped_menu:
             if str(dish.get("id", "")).upper() == target_upper:
                 return dish, None
         return None, (
@@ -57,11 +72,11 @@ def resolve_dish_from_menu(
 
     if dish_query:
         q_lower = dish_query.strip().lower()
-        exact = [d for d in menu_results if str(d.get("name", "")).strip().lower() == q_lower]
+        exact = [d for d in scoped_menu if str(d.get("name", "")).strip().lower() == q_lower]
         if len(exact) == 1:
             return exact[0], None
         matches = exact if exact else [
-            d for d in menu_results if q_lower in str(d.get("name", "")).lower()
+            d for d in scoped_menu if q_lower in str(d.get("name", "")).lower()
         ]
         if len(matches) == 1:
             return matches[0], None
@@ -76,12 +91,12 @@ def resolve_dish_from_menu(
             "Please choose a dish from the menu or search again."
         )
 
-    if len(menu_results) == 1:
-        return menu_results[0], None
+    if len(scoped_menu) == 1:
+        return scoped_menu[0], None
 
     options = ", ".join(
         f"{idx}. {neutralize_untrusted_text(str(d.get('name')))} ({d.get('id')})"
-        for idx, d in enumerate(menu_results[:5], start=1)
+        for idx, d in enumerate(scoped_menu[:5], start=1)
     )
     return None, f"Which dish did you mean? Here are the current options: {options}."
 

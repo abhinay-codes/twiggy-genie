@@ -45,6 +45,7 @@ from app.agent.confirmation import (
 )
 from app.agent.discovery import (
     EffectiveConstraints,
+    format_dish_info_response,
     format_menu_response,
     format_restaurant_response,
     resolve_effective_constraints,
@@ -180,6 +181,42 @@ def _error_record(tool: str, exc: MCPClientError) -> ToolErrorRecord:
     }
 
 
+def _resolve_positional_restaurant(
+    intent: ExtractedIntent,
+    candidates: list[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, str | None, bool]:
+    """Resolve `restaurant_index` / `refers_to_last_restaurant` strictly against candidates.
+
+    Returns `(restaurant, clarification_message, was_positional_request)`.
+    """
+    if intent.restaurant_index is not None:
+        if not candidates:
+            return (
+                None,
+                "I don't have a restaurant list loaded yet. Ask me to find restaurants first.",
+                True,
+            )
+        if 1 <= intent.restaurant_index <= len(candidates):
+            return candidates[intent.restaurant_index - 1], None, True
+        return (
+            None,
+            f"There are only {len(candidates)} restaurant(s) in the current list. "
+            "Which restaurant number would you like?",
+            True,
+        )
+
+    if intent.refers_to_last_restaurant:
+        if not candidates:
+            return (
+                None,
+                "I don't have a restaurant list loaded yet. Ask me to find restaurants first.",
+                True,
+            )
+        return candidates[-1], None, True
+
+    return None, None, False
+
+
 def _select_restaurant_for_menu(
     intent: ExtractedIntent,
     state: AgentState,
@@ -187,6 +224,10 @@ def _select_restaurant_for_menu(
     """Resolve target restaurant deterministically; return clarifying question if ambiguous."""
     candidates = state.get("restaurant_candidates") or []
     selected = state.get("selected_restaurant")
+
+    pos_match, pos_clarify, is_positional = _resolve_positional_restaurant(intent, candidates)
+    if is_positional:
+        return pos_match, pos_clarify
 
     if intent.restaurant_id:
         for r in candidates:
@@ -207,14 +248,17 @@ def _select_restaurant_for_menu(
         # Query not in cached candidates — return None so node searches via MCP first.
         return None, None
 
-    if (intent.refers_to_previous_restaurant or intent.refers_to_previous_menu) and selected:
-        return selected, None
+    if intent.refers_to_previous_restaurant or intent.refers_to_previous_menu:
+        if selected:
+            return selected, None
+        if len(candidates) == 1:
+            return candidates[0], None
+        if len(candidates) > 1:
+            names = ", ".join(f"{r.get('name')} ({r.get('id')})" for r in candidates[:10])
+            return None, f"Which restaurant's menu would you like to see: {names}?"
 
-    if len(candidates) == 1 and (intent.refers_to_previous_restaurant or intent.refers_to_previous_menu):
-        return candidates[0], None
-
-    if len(candidates) > 1 and intent.refers_to_previous_restaurant:
-        names = ", ".join(f"{r.get('name')} ({r.get('id')})" for r in candidates[:5])
+    if len(candidates) > 1:
+        names = ", ".join(f"{r.get('name')} ({r.get('id')})" for r in candidates[:10])
         return None, f"Which restaurant's menu would you like to see: {names}?"
 
     if selected:
@@ -304,6 +348,59 @@ async def _validate_context_node(
     return updates
 
 
+def _gate_prompt_message(entering_status: str, *, parse_error: bool = False) -> str:
+    """Return the exact safe prompt preserving an active confirmation or reconciliation gate."""
+    if entering_status == "awaiting_reconciliation":
+        return (
+            "Your previous order attempt has an unknown outcome and requires reconciliation. "
+            "I will not retry placing it automatically. Reply \"Confirm\" to check its status."
+        )
+    if entering_status == "awaiting_cancel_confirm":
+        prefix = (
+            "Your cancellation confirmation is still pending. "
+            if parse_error
+            else "Please confirm clearly before I cancel your order: "
+        )
+        return (
+            f"{prefix}reply \"Confirm\" (or \"Yes, cancel the order\") to cancel it, "
+            "or \"No, keep my order\" to keep it."
+        )
+    prefix = (
+        "Your checkout preview is still pending. "
+        if parse_error
+        else "Please confirm clearly before I place your order: "
+    )
+    return (
+        f"{prefix}reply \"Confirm\" (or \"Yes, place the order\") to proceed, "
+        "or \"No\" to cancel."
+    )
+
+
+def _detect_intent_contradiction(intent: ExtractedIntent) -> str | None:
+    """Reject contradictory target selectors instead of silently picking one."""
+    if intent.restaurant_index is not None and intent.refers_to_last_restaurant:
+        return (
+            "Did you mean a specific numbered restaurant or the last restaurant in the list? "
+            "Please clarify which one you want."
+        )
+    if intent.restaurant_index is not None and intent.restaurant_id is not None:
+        return (
+            "Your request referenced both a restaurant position and a different restaurant ID. "
+            "Please clarify which single restaurant you mean."
+        )
+    if intent.item_index is not None and intent.refers_to_last_dish:
+        return (
+            "Did you mean a specific numbered dish or the last dish in the list? "
+            "Please clarify which one you want."
+        )
+    if intent.item_index is not None and intent.dish_id is not None:
+        return (
+            "Your request referenced both a dish position and a dish ID. "
+            "Please clarify which single dish you mean."
+        )
+    return None
+
+
 async def _classify_request_node(
     state: AgentState,
     config: RunnableConfig,
@@ -322,6 +419,13 @@ async def _classify_request_node(
     extractor: IntentExtractor = configurable.get("intent_extractor") or GeminiIntentExtractor()
     user_text = _latest_user_message(state)
 
+    raw_messages = list(state.get("messages") or [])
+    prior_messages = (
+        raw_messages[:-1]
+        if raw_messages and isinstance(raw_messages[-1], HumanMessage)
+        else raw_messages
+    )
+
     try:
         extracted = await extractor.extract_intent(
             user_text,
@@ -329,11 +433,19 @@ async def _classify_request_node(
             selected_restaurant=state.get("selected_restaurant"),
             restaurant_candidates=state.get("restaurant_candidates") or [],
             has_menu_results=bool(state.get("menu_results")),
+            menu_results=state.get("menu_results") or [],
+            recent_messages=prior_messages,
+            cart_snapshot=state.get("cart_snapshot"),
+            active_order=state.get("active_order"),
+            workflow_status=entering_status,
         )
-    except (LLMConfigurationError, LLMOutputError, LLMProviderError) as exc:
-        # Raise domain errors up to the API layer if provider/config failed so HTTP status is accurate.
-        if isinstance(exc, (LLMConfigurationError, LLMProviderError)):
-            raise
+        if not isinstance(extracted, ExtractedIntent):
+            raise LLMOutputError("Could not understand the request structure. Please rephrase.")
+    except (LLMConfigurationError, LLMProviderError, MCPClientError):
+        # Preserve established HTTP status mappings for known LLM and MCP errors
+        # (e.g. MCPToolError -> 502, MCPConnectionError -> 503, MCPAuthenticationError -> 401).
+        raise
+    except LLMOutputError as exc:
         if in_confirmation_gate:
             return {
                 "current_intent": "clarify",
@@ -348,15 +460,7 @@ async def _classify_request_node(
                 ],
                 "messages": [
                     AIMessage(
-                        content=(
-                            "Your cancellation confirmation is still pending. Please reply "
-                            "\"Confirm\" (or \"Yes, cancel the order\") to cancel it, "
-                            "or \"No, keep my order\" to abort."
-                            if entering_status == "awaiting_cancel_confirm"
-                            else "Your checkout preview is still pending. Please reply "
-                            "\"Confirm\" (or \"Yes, place the order\") to place it, "
-                            "or \"No\" to cancel."
-                        )
+                        content=_gate_prompt_message(entering_status, parse_error=True)
                     )
                 ],
             }
@@ -377,35 +481,41 @@ async def _classify_request_node(
                 )
             ],
         }
+    except Exception as exc:
+        logger.warning(
+            "intent_extractor_unexpected_error",
+            extra={
+                "event": "llm_request_failure",
+                "error_code": type(exc).__name__,
+            },
+        )
+        raise LLMProviderError(
+            "The AI assistant is temporarily unavailable. Please try again."
+        ) from exc
 
-    # Stash parsed intent inside transient per-turn scratch dict (never checkpointed).
-    if "_turn_scratch" in configurable and isinstance(configurable["_turn_scratch"], dict):
-        configurable["_turn_scratch"]["intent"] = extracted
+    # Fail closed on contradictory target selectors before any tool or mutation runs.
+    contradiction = _detect_intent_contradiction(extracted)
+    if contradiction is not None:
+        if in_confirmation_gate:
+            return {
+                "current_intent": "clarify",
+                "workflow_status": entering_status,
+                "messages": [AIMessage(content=_gate_prompt_message(entering_status))],
+            }
+        return {
+            "current_intent": "clarify",
+            "workflow_status": "awaiting_clarification",
+            "messages": [AIMessage(content=contradiction)],
+        }
 
     # While a confirmation gate is active, ambiguous replies MUST preserve the gate
     # and ask clearly — never accidentally place an order or drop the pending preview.
     if extracted.needs_clarification or extracted.intent == "clarify":
         if in_confirmation_gate:
-            if entering_status == "awaiting_reconciliation":
-                question = (
-                    "Your previous order attempt has an unknown outcome and requires reconciliation. "
-                    "I will not retry placing it automatically. Reply \"Confirm\" to check its status."
-                )
-            elif entering_status == "awaiting_cancel_confirm":
-                question = (
-                    "Please confirm clearly before I cancel your order: reply "
-                    "\"Confirm\" (or \"Yes, cancel the order\") to cancel it, "
-                    "or \"No, keep my order\" to keep it."
-                )
-            else:
-                question = (
-                    "Please confirm clearly before I place your order: reply "
-                    "\"Confirm\" (or \"Yes, place the order\") to proceed, or \"No\" to cancel."
-                )
             return {
                 "current_intent": "clarify",
                 "workflow_status": entering_status,
-                "messages": [AIMessage(content=question)],
+                "messages": [AIMessage(content=_gate_prompt_message(entering_status))],
             }
         question = (
             extracted.clarification_question
@@ -432,6 +542,11 @@ async def _classify_request_node(
             ],
         }
 
+    # Stash parsed intent inside transient per-turn scratch dict ONLY after passing
+    # contradiction, clarification, and general gates (never checkpointed).
+    if "_turn_scratch" in configurable and isinstance(configurable["_turn_scratch"], dict):
+        configurable["_turn_scratch"]["intent"] = extracted
+
     # Map Phase 6.5 intents into AgentState's typed IntentType domain.
     mapped_intent = extracted.intent
     if mapped_intent in ("update_quantity", "remove_item"):
@@ -440,6 +555,9 @@ async def _classify_request_node(
 
 
 def _route_after_classify(state: AgentState, config: RunnableConfig) -> str:
+    # Always honor terminal clarify/general decisions before inspecting scratch intent.
+    if state.get("current_intent") in ("clarify", "general"):
+        return END
     configurable = config.get("configurable") or {}
     scratch = configurable.get("_turn_scratch") or {}
     entering_status = scratch.get("entering_status", state.get("workflow_status", "idle"))
@@ -460,6 +578,8 @@ def _route_after_classify(state: AgentState, config: RunnableConfig) -> str:
             return "discover_restaurants"
         if extracted.intent == "browse_menu":
             return "discover_menu"
+        if extracted.intent == "dish_info":
+            return "dish_info"
         if extracted.intent == "view_cart":
             return "view_cart"
         if extracted.intent == "add_to_cart":
@@ -488,6 +608,8 @@ def _route_after_classify(state: AgentState, config: RunnableConfig) -> str:
         return "discover_restaurants"
     if intent == "browse_menu":
         return "discover_menu"
+    if intent == "dish_info":
+        return "dish_info"
     if intent == "view_cart":
         return "view_cart"
     if intent == "add_to_cart":
@@ -521,6 +643,38 @@ async def _discover_restaurants_node(
             "messages": [AIMessage(content=constraints.diet_conflict_message)],
         }
 
+    # Resolve positional selections (e.g. "actually choose the second restaurant")
+    # strictly against the current candidate list without issuing a redundant search.
+    candidates = state.get("restaurant_candidates") or []
+    prev_selected = state.get("selected_restaurant")
+    pos_match, pos_clarify, is_positional = _resolve_positional_restaurant(intent, candidates)
+    if is_positional:
+        if pos_clarify or pos_match is None:
+            return {
+                "workflow_status": "awaiting_clarification",
+                "messages": [
+                    AIMessage(content=pos_clarify or "Which restaurant would you like?")
+                ],
+            }
+        prev_id = str(prev_selected.get("id", "")).upper() if prev_selected else ""
+        next_id = str(pos_match.get("id", "")).upper()
+        updates: dict[str, Any] = {
+            "selected_restaurant": pos_match,
+            "workflow_status": _status_after_readonly_turn(configurable, state),
+            "messages": [
+                AIMessage(
+                    content=(
+                        f"Selected {pos_match.get('name')} ({pos_match.get('id')})"
+                        + (f" in {pos_match.get('city')}" if pos_match.get("city") else "")
+                        + ". Ask me to show its menu whenever you're ready."
+                    )
+                )
+            ],
+        }
+        if prev_id != next_id:
+            updates["menu_results"] = []
+        return updates
+
     if not constraints.city and not intent.restaurant_query:
         return {
             "workflow_status": "awaiting_clarification",
@@ -551,15 +705,29 @@ async def _discover_restaurants_node(
 
     raw_items = list(payload.get("items") or [])
     safe_items = sanitize_restaurants(raw_items)
-    selected = safe_items[0] if len(safe_items) == 1 else state.get("selected_restaurant")
     response_text = format_restaurant_response(safe_items, constraints)
 
-    return {
+    if not safe_items:
+        # Preserve prior restaurant candidates on a zero-result search.
+        return {
+            "workflow_status": _status_after_readonly_turn(configurable, state),
+            "messages": [AIMessage(content=response_text)],
+        }
+
+    # Clear stale selected_restaurant and menu_results when multiple new candidates
+    # are returned or when switching to a different single restaurant.
+    selected = safe_items[0] if len(safe_items) == 1 else None
+    prev_id = str(prev_selected.get("id", "")).upper() if prev_selected else ""
+    next_id = str(selected.get("id", "")).upper() if selected else ""
+    updates_out: dict[str, Any] = {
         "restaurant_candidates": safe_items,
         "selected_restaurant": selected,
         "workflow_status": _status_after_readonly_turn(configurable, state),
         "messages": [AIMessage(content=response_text)],
     }
+    if selected is None or prev_id != next_id:
+        updates_out["menu_results"] = []
+    return updates_out
 
 
 async def _discover_menu_node(
@@ -607,9 +775,10 @@ async def _discover_menu_node(
                         ],
                     }
                 if len(found) > 1:
-                    names = ", ".join(f"{r.get('name')} ({r.get('id')})" for r in found[:5])
+                    names = ", ".join(f"{r.get('name')} ({r.get('id')})" for r in found[:10])
                     return {
                         "restaurant_candidates": found,
+                        "selected_restaurant": None,
                         "workflow_status": "awaiting_clarification",
                         "messages": [
                             AIMessage(content=f"I found multiple matches — which restaurant's menu would you like: {names}?")
@@ -670,11 +839,17 @@ async def _discover_menu_node(
     except MCPAuthenticationError:
         raise
     except MCPClientError as exc:
-        return {
+        prev_selected = state.get("selected_restaurant")
+        prev_id = str(prev_selected.get("id", "")).upper() if prev_selected else ""
+        target_id = str(target.get("id", "")).upper()
+        err_updates: dict[str, Any] = {
             "workflow_status": "failed",
             "tool_errors": [_error_record("get_menu", exc)],
             "messages": [AIMessage(content=_friendly_mcp_error("get_menu", exc))],
         }
+        if prev_id != target_id:
+            err_updates["menu_results"] = []
+        return err_updates
 
     raw_dishes = list(menu_payload.get("items") or [])
     safe_dishes = validate_menu_items(
@@ -694,6 +869,45 @@ async def _discover_menu_node(
         "menu_results": safe_dishes,
         "workflow_status": _status_after_readonly_turn(configurable, state),
         "messages": [AIMessage(content=response_text)],
+    }
+
+
+async def _dish_info_node(
+    state: AgentState,
+    config: RunnableConfig,
+) -> dict[str, Any]:
+    """Answer read-only questions strictly from verified current `menu_results`."""
+    configurable = config.get("configurable") or {}
+    scratch = configurable.get("_turn_scratch") or {}
+    intent: ExtractedIntent = scratch["intent"]
+    selected_restaurant = state.get("selected_restaurant")
+    selected_rest_id = (
+        str(selected_restaurant["id"])
+        if selected_restaurant and selected_restaurant.get("id")
+        else None
+    )
+    dish, clarify_msg = resolve_dish_from_menu(
+        menu_results=list(state.get("menu_results") or []),
+        dish_id=intent.dish_id,
+        dish_query=intent.dish_query,
+        item_index=intent.item_index,
+        refers_to_last_dish=intent.refers_to_last_dish,
+        selected_restaurant_id=selected_rest_id,
+    )
+    if clarify_msg or dish is None:
+        return {
+            "workflow_status": "awaiting_clarification",
+            "messages": [AIMessage(content=clarify_msg or "Which dish would you like to check?")],
+        }
+    return {
+        "workflow_status": _status_after_readonly_turn(configurable, state),
+        "messages": [
+            AIMessage(
+                content=format_dish_info_response(
+                    dish, restaurant=selected_restaurant
+                )
+            )
+        ],
     }
 
 
@@ -720,6 +934,15 @@ async def _run_vault_db(
             return fn(db_session)
 
     return await anyio.to_thread.run_sync(_work)
+
+
+def _is_cart_response_payload(payload: Any) -> bool:
+    """Return True when an MCP `add_to_cart` response already carries an authoritative cart."""
+    return (
+        isinstance(payload, dict)
+        and isinstance(payload.get("items"), list)
+        and isinstance(payload.get("version"), int)
+    )
 
 
 async def _view_cart_node(
@@ -769,7 +992,13 @@ async def _add_to_cart_node(
             )
         ]
 
-    # Resolve all dishes strictly from verified menu_results before mutating cart.
+    # Resolve all dishes strictly from verified menu_results scoped to the active restaurant.
+    selected_rest_id = (
+        str(selected_restaurant["id"])
+        if selected_restaurant and selected_restaurant.get("id")
+        else None
+    )
+    use_last_dish = not bool(intent.items) and intent.refers_to_last_dish
     resolved_pairs: list[tuple[dict[str, Any], int]] = []
     for spec in specs:
         dish, clarify_msg = resolve_dish_from_menu(
@@ -777,6 +1006,8 @@ async def _add_to_cart_node(
             dish_id=spec.dish_id,
             dish_query=spec.dish_query,
             item_index=spec.item_index,
+            refers_to_last_dish=use_last_dish,
+            selected_restaurant_id=selected_rest_id,
         )
         if clarify_msg or dish is None:
             return {
@@ -786,7 +1017,20 @@ async def _add_to_cart_node(
         resolved_pairs.append((dish, spec.quantity))
 
     # GAP-013 hardening: refuse cart mutations while an order confirmation is
-    # actively leased or awaiting reconciliation.
+    # actively leased or awaiting reconciliation (state-level + DB vault check).
+    entering_status = scratch.get("entering_status", state.get("workflow_status", "idle"))
+    if entering_status == "awaiting_reconciliation":
+        return {
+            "workflow_status": "awaiting_reconciliation",
+            "messages": [
+                AIMessage(
+                    content=(
+                        "An order attempt in this conversation requires reconciliation. "
+                        "Please wait or reply \"Confirm\" to check its status before modifying your cart."
+                    )
+                )
+            ],
+        }
     if configurable.get("db_session_provider") is not None:
         session_provider = _get_vault_session_provider(configurable)
         active_vault = await _run_vault_db(
@@ -846,7 +1090,7 @@ async def _add_to_cart_node(
                     add_args["expected_version"] = version
 
                 try:
-                    await client.invoke_tool("add_to_cart", add_args)
+                    updated_cart = await client.invoke_tool("add_to_cart", add_args)
                 except MCPAuthenticationError:
                     raise
                 except MCPConnectionError as exc:
@@ -880,8 +1124,12 @@ async def _add_to_cart_node(
                     }
 
                 added_summaries.append(f"{qty}× {dish.get('name')} ({dish.get('id')})")
-                # Refresh authoritative cart state after every successful mutation.
-                current_cart = await client.invoke_tool("view_cart", {})
+                # Reuse authoritative CartResponse from `add_to_cart` directly when present,
+                # avoiding a redundant post-write `view_cart` MCP round-trip.
+                if _is_cart_response_payload(updated_cart):
+                    current_cart = updated_cart
+                else:
+                    current_cart = await client.invoke_tool("view_cart", {})
     except MCPAuthenticationError:
         raise
     except MCPClientError as exc:
@@ -943,6 +1191,20 @@ async def _update_quantity_node(
         return {
             "workflow_status": "awaiting_clarification",
             "messages": [AIMessage(content="What quantity would you like for that item?")],
+        }
+
+    entering_status = scratch.get("entering_status", state.get("workflow_status", "idle"))
+    if entering_status == "awaiting_reconciliation":
+        return {
+            "workflow_status": "awaiting_reconciliation",
+            "messages": [
+                AIMessage(
+                    content=(
+                        "An order attempt in this conversation requires reconciliation. "
+                        "Please wait or reply \"Confirm\" to check its status before modifying your cart."
+                    )
+                )
+            ],
         }
 
     if configurable.get("db_session_provider") is not None:
@@ -1050,7 +1312,7 @@ async def _update_quantity_node(
                 add_args["expected_version"] = version
 
             try:
-                await client.invoke_tool("add_to_cart", add_args)
+                updated_cart = await client.invoke_tool("add_to_cart", add_args)
             except MCPAuthenticationError:
                 raise
             except MCPConnectionError as exc:
@@ -1073,7 +1335,11 @@ async def _update_quantity_node(
                     ],
                 }
 
-            refreshed = await client.invoke_tool("view_cart", {})
+            refreshed = (
+                updated_cart
+                if _is_cart_response_payload(updated_cart)
+                else await client.invoke_tool("view_cart", {})
+            )
     except MCPAuthenticationError:
         raise
     except MCPClientError as exc:
@@ -2483,6 +2749,7 @@ def build_discovery_graph(
     builder.add_node("classify_request", _instrument_node("classify_request", _classify_request_node))
     builder.add_node("discover_restaurants", _instrument_node("discover_restaurants", _discover_restaurants_node))
     builder.add_node("discover_menu", _instrument_node("discover_menu", _discover_menu_node))
+    builder.add_node("dish_info", _instrument_node("dish_info", _dish_info_node))
     builder.add_node("view_cart", _instrument_node("view_cart", _view_cart_node))
     builder.add_node("add_to_cart", _instrument_node("add_to_cart", _add_to_cart_node))
     builder.add_node("update_quantity", _instrument_node("update_quantity", _update_quantity_node))
@@ -2502,6 +2769,7 @@ def build_discovery_graph(
         {
             "discover_restaurants": "discover_restaurants",
             "discover_menu": "discover_menu",
+            "dish_info": "dish_info",
             "view_cart": "view_cart",
             "add_to_cart": "add_to_cart",
             "update_quantity": "update_quantity",
@@ -2517,6 +2785,7 @@ def build_discovery_graph(
     )
     builder.add_edge("discover_restaurants", END)
     builder.add_edge("discover_menu", END)
+    builder.add_edge("dish_info", END)
     builder.add_edge("view_cart", END)
     builder.add_edge("add_to_cart", END)
     builder.add_edge("update_quantity", END)

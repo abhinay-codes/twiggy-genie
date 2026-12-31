@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 AgentIntentType = Literal[
     "discover_restaurants",
     "browse_menu",
+    "dish_info",
     "add_to_cart",
     "update_quantity",
     "remove_item",
@@ -67,9 +68,12 @@ class ExtractedIntent(BaseModel):
     max_eta_minutes: int | None = Field(default=None, ge=1, le=240)
     restaurant_query: str | None = Field(default=None, max_length=120)
     restaurant_id: str | None = Field(default=None, max_length=16)
+    restaurant_index: int | None = Field(default=None, ge=1, le=20)
+    refers_to_last_restaurant: bool = False
     dish_query: str | None = Field(default=None, max_length=120)
     dish_id: str | None = Field(default=None, max_length=16)
     item_index: int | None = Field(default=None, ge=1, le=100)
+    refers_to_last_dish: bool = False
     quantity: int | None = Field(default=None, ge=1, le=100)
     target_quantity: int | None = Field(default=None, ge=1, le=100)
     items: list[CartItemIntent] = Field(default_factory=list, max_length=10)

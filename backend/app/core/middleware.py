@@ -140,6 +140,7 @@ class SecurityHeadersMiddleware:
 
         path: str = scope.get("path", "")
         is_sensitive = any(path.startswith(prefix) for prefix in _SENSITIVE_PATH_PREFIXES)
+        is_docs_path = path.startswith(("/docs", "/redoc", "/openapi.json"))
 
         async def _send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -151,6 +152,20 @@ class SecurityHeadersMiddleware:
                     raw_headers.append((b"referrer-policy", b"no-referrer"))
                 if b"x-frame-options" not in existing:
                     raw_headers.append((b"x-frame-options", b"DENY"))
+                if b"permissions-policy" not in existing:
+                    raw_headers.append(
+                        (
+                            b"permissions-policy",
+                            b"camera=(), microphone=(), geolocation=(), payment=()",
+                        )
+                    )
+                if not is_docs_path and b"content-security-policy" not in existing:
+                    raw_headers.append(
+                        (
+                            b"content-security-policy",
+                            b"default-src 'none'; frame-ancestors 'none'",
+                        )
+                    )
                 if is_sensitive:
                     if b"cache-control" not in existing:
                         raw_headers.append((b"cache-control", b"no-store"))

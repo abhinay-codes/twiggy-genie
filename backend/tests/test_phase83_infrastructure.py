@@ -153,20 +153,21 @@ def test_prod_compose_security_isolation_and_no_embedded_secrets() -> None:
     prod = yaml.safe_load(raw)
     services = prod["services"]
 
-    assert set(services.keys()) == {"postgres", "redis", "backend", "proxy"}
+    assert set(services.keys()) == {"postgres", "redis", "backend", "web", "proxy"}
 
     # Internal-only services publish NO host ports.
-    for internal_svc in ("postgres", "redis", "backend"):
+    for internal_svc in ("postgres", "redis", "backend", "web"):
         assert "ports" not in services[internal_svc], f"{internal_svc} must not expose host ports"
         assert services[internal_svc]["networks"] == ["twiggy_internal"]
 
     # Internal network marked internal: true
     assert prod["networks"]["twiggy_internal"]["internal"] is True
 
-    # Only proxy publishes 80/443
+    # Only proxy publishes 80/443 and waits for healthy web frontend
     assert set(services["proxy"]["ports"]) == {"80:80", "443:443"}
+    assert services["proxy"]["depends_on"]["web"]["condition"] == "service_healthy"
 
-    # Backend enforces safe prod env defaults and health-based dependency
+    # Backend enforces safe prod env defaults, internal MCP hostname, and health-based dependency
     backend = services["backend"]
     b_env = backend["environment"]
     assert b_env["APP_ENV"] == "production"
@@ -174,6 +175,9 @@ def test_prod_compose_security_isolation_and_no_embedded_secrets() -> None:
     assert b_env["ENABLE_EVAL_TOKEN_ENDPOINT"] == "false"
     assert b_env["ENABLE_LEGACY_PROFILE_CREATE"] == "false"
     assert b_env["ENABLE_ORDER_SIMULATOR"] == "false"
+    assert b_env["MCP_SERVER_URL"] == "${MCP_SERVER_URL:-http://backend:8000/mcp}"
+    assert b_env["MCP_ALLOWED_HOSTS"] == "${MCP_ALLOWED_HOSTS:-backend:8000}"
+    assert "backend:8000" in b_env["MCP_ALLOWED_HOSTS"]
     assert backend["depends_on"]["postgres"]["condition"] == "service_healthy"
     assert backend["read_only"] is True
     assert "no-new-privileges:true" in backend["security_opt"]
@@ -181,26 +185,67 @@ def test_prod_compose_security_isolation_and_no_embedded_secrets() -> None:
     assert "healthcheck" in backend
     assert "limits" in backend["deploy"]["resources"]
 
+    # Web frontend service talks strictly to internal backend and exposes no NEXT_PUBLIC_ secrets
+    web = services["web"]
+    w_env = web["environment"]
+    assert web["build"]["context"] == "./apps/web"
+    assert web["depends_on"]["backend"]["condition"] == "service_healthy"
+    assert w_env["NODE_ENV"] == "production"
+    assert w_env["BACKEND_API_URL"] == "http://backend:8000"
+    assert w_env["APP_ORIGIN"].startswith("https://${DOMAIN:?")
+    assert w_env["SESSION_COOKIE_SECRET"].startswith("${SESSION_COOKIE_SECRET:?")
+    assert not any(key.startswith("NEXT_PUBLIC_") for key in w_env)
+    assert web["read_only"] is True
+    assert "no-new-privileges:true" in web["security_opt"]
+    assert "ALL" in web["cap_drop"]
+    assert "healthcheck" in web
+    assert "limits" in web["deploy"]["resources"]
+
     # Redis behind optional distributed profile with password required & no public port
     redis_svc = services["redis"]
     assert redis_svc["profiles"] == ["distributed"]
     assert "REDIS_PASSWORD" in redis_svc["environment"]
     assert "healthcheck" in redis_svc
 
+    # Mandatory production secrets use required-variable interpolation (`:?`), never empty defaults.
+    assert b_env["HIGH_VALUE_HMAC_SECRET"].startswith("${HIGH_VALUE_HMAC_SECRET:?")
+    assert b_env["AGENT_SECRET_ENCRYPTION_KEY"].startswith("${AGENT_SECRET_ENCRYPTION_KEY:?")
+    assert b_env["HIGH_VALUE_HMAC_PREVIOUS_SECRET"] == "${HIGH_VALUE_HMAC_PREVIOUS_SECRET:-}"
+
     # No hardcoded literal passwords/API keys
     assert "replace-with" not in raw.lower()
     assert "AIza" not in raw
 
 
-def test_caddyfile_tls_hsts_and_mcp_streaming_settings() -> None:
+def test_frontend_dockerfile_and_dockerignore_hygiene() -> None:
+    dockerfile = (REPO_ROOT / "apps" / "web" / "Dockerfile").read_text(encoding="utf-8")
+    dockerignore = (REPO_ROOT / "apps" / "web" / ".dockerignore").read_text(encoding="utf-8")
+
+    assert "node:24.15.0-alpine" in dockerfile
+    assert "AS deps" in dockerfile and "AS builder" in dockerfile and "AS runner" in dockerfile
+    assert "npm ci" in dockerfile
+    assert ".next/standalone" in dockerfile
+    assert ".next/static" in dockerfile
+    assert "USER nextjs:nodejs" in dockerfile
+    assert "HEALTHCHECK" in dockerfile
+    assert ".env" not in dockerfile.replace(".env.local", "") or "Never bake" in dockerfile
+    for ignored in (".env", ".env.*", "node_modules/", ".next/", "src/**/*.test.ts"):
+        assert ignored in dockerignore
+
+
+def test_caddyfile_tls_hsts_bff_routing_and_chat_timeouts() -> None:
     caddy = (REPO_ROOT / "deploy" / "Caddyfile").read_text(encoding="utf-8")
     assert "Strict-Transport-Security" in caddy
     assert "X-Content-Type-Options" in caddy
     assert "X-Frame-Options" in caddy
     assert "Referrer-Policy" in caddy
-    assert "flush_interval -1" in caddy
     assert "max_size 1MB" in caddy
-    assert "reverse_proxy backend:8000" in caddy
+    assert "reverse_proxy web:3000" in caddy
+    assert "reverse_proxy backend:8000" not in caddy
+    assert "/mcp" in caddy and 'respond "Not found" 404' in caddy
+    assert "/metrics" in caddy and "/openapi.json" in caddy
+    assert "path /api/chat" in caddy
+    assert "response_header_timeout 75s" in caddy
     assert "X-Forwarded-Proto" in caddy
     assert "Authorization" not in caddy  # forwarded implicitly; never overwritten
 

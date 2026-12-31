@@ -54,6 +54,11 @@ class IntentExtractor(Protocol):
         selected_restaurant: Mapping[str, Any] | None = None,
         restaurant_candidates: list[dict[str, Any]] | None = None,
         has_menu_results: bool = False,
+        menu_results: list[dict[str, Any]] | None = None,
+        recent_messages: list[Any] | None = None,
+        cart_snapshot: Mapping[str, Any] | None = None,
+        active_order: Mapping[str, Any] | None = None,
+        workflow_status: str | None = None,
     ) -> ExtractedIntent: ...
 
 
@@ -157,6 +162,11 @@ class GeminiIntentExtractor:
         selected_restaurant: Mapping[str, Any] | None = None,
         restaurant_candidates: list[dict[str, Any]] | None = None,
         has_menu_results: bool = False,
+        menu_results: list[dict[str, Any]] | None = None,
+        recent_messages: list[Any] | None = None,
+        cart_snapshot: Mapping[str, Any] | None = None,
+        active_order: Mapping[str, Any] | None = None,
+        workflow_status: str | None = None,
     ) -> ExtractedIntent:
         runnable = self._get_runnable()
         context_block = format_untrusted_context(
@@ -164,6 +174,11 @@ class GeminiIntentExtractor:
             selected_restaurant=selected_restaurant,
             restaurant_candidates=restaurant_candidates or [],
             has_menu_results=has_menu_results,
+            menu_results=menu_results,
+            recent_messages=recent_messages,
+            cart_snapshot=cart_snapshot,
+            active_order=active_order,
+            workflow_status=workflow_status,
         )
         safe_user_text = neutralize_untrusted_text(user_message)
         messages = [

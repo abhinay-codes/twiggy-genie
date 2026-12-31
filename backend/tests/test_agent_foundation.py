@@ -60,9 +60,19 @@ _DUMMY_DB = "postgresql+psycopg://twiggy_user:placeholder@127.0.0.1:5432/twiggy_
 # ---------------------------------------------------------------------------
 
 
-def test_agent_settings_defaults_and_secret_masking() -> None:
+def test_agent_settings_defaults_and_secret_masking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Isolate default assertions from `.env` and shell overrides without touching user config.
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("MCP_SERVER_URL", raising=False)
+    monkeypatch.delenv("AGENT_LLM_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("AGENT_CONVERSATION_TTL_SECONDS", raising=False)
+    monkeypatch.delenv("AGENT_PENDING_PREVIEW_TTL_SECONDS", raising=False)
+    monkeypatch.delenv("AGENT_CHECKPOINT_SCHEMA", raising=False)
     fernet_key = Fernet.generate_key().decode("ascii")
     s = Settings(
+        _env_file=None,  # type: ignore[call-arg]
         database_url=_DUMMY_DB,
         gemini_api_key="super-secret-gemini-value",
         agent_secret_encryption_key=fernet_key,
@@ -542,12 +552,13 @@ def test_postgres_checkpointer_graph_roundtrip_isolation_and_no_secrets(
                     for (raw_json,) in rows:
                         assert fake_bearer not in raw_json
     finally:
-        with session_factory() as cleanup:
-            cleanup.execute(
-                delete(AgentConversation).where(AgentConversation.user_id.in_(user_ids))
-            )
-            cleanup.execute(delete(User).where(User.id.in_(user_ids)))
-            cleanup.commit()
+        if user_ids:
+            with session_factory() as cleanup:
+                cleanup.execute(
+                    delete(AgentConversation).where(AgentConversation.user_id.in_(user_ids))
+                )
+                cleanup.execute(delete(User).where(User.id.in_(user_ids)))
+                cleanup.commit()
         with psycopg.connect(to_psycopg_dsn(test_database_url), autocommit=True) as conn:
             with conn.cursor() as cur:
                 cur.execute(f"DROP SCHEMA IF EXISTS {test_schema} CASCADE")

@@ -10,12 +10,15 @@
 # Start stack (single-worker default; add `--profile distributed` for Redis):
 #   docker compose -f docker-compose.prod.yml --env-file /path/to/.env.prod up -d --build
 #
-# Run Alembic migrations explicitly before starting/upgrading traffic:
+# Run Alembic migrations and LangGraph checkpointer provisioning explicitly before starting/upgrading traffic:
 #   docker compose -f docker-compose.prod.yml --env-file /path/to/.env.prod run --rm --no-deps backend alembic upgrade head
+#   docker compose -f docker-compose.prod.yml --env-file /path/to/.env.prod run --rm --no-deps backend python scripts/setup_checkpointer.py
 #
 # IMPORTANT:
-#   - `postgres`, `redis`, and `backend` publish NO host ports (internal network only).
+#   - `postgres`, `redis`, `backend`, and `web` publish NO host ports (internal network only).
 #   - Only `proxy` (Caddy) publishes ports 80/443 for TLS termination and HSTS.
+#   - Browser traffic (pages and `/api/*`) routes exclusively through Caddy -> Next.js `web`.
+#   - `backend` and `/mcp` are reachable strictly on the internal `twiggy_internal` network.
 #   - Provisioning endpoints (`ENABLE_EVAL_TOKEN_ENDPOINT`, `ENABLE_LEGACY_PROFILE_CREATE`,
 #     `ENABLE_ORDER_SIMULATOR`) default strictly to `false`.
 #   - `GEMINI_API_KEY` is optional and NOT required for container startup.
@@ -103,6 +106,7 @@ services:
       DB_ECHO: "false"
       CHECKPOINTER_POOL_MIN_SIZE: ${CHECKPOINTER_POOL_MIN_SIZE:-1}
       CHECKPOINTER_POOL_MAX_SIZE: ${CHECKPOINTER_POOL_MAX_SIZE:-4}
+      CHECKPOINTER_AUTO_SETUP: ${CHECKPOINTER_AUTO_SETUP:-false}
       # Observability defaults (metrics disabled in production unless opted in).
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_FORMAT: ${LOG_FORMAT:-json}
@@ -111,10 +115,10 @@ services:
       ENABLE_EVAL_TOKEN_ENDPOINT: "false"
       ENABLE_LEGACY_PROFILE_CREATE: "false"
       ENABLE_ORDER_SIMULATOR: "false"
-      # MCP transport & scaling configuration.
-      MCP_SERVER_URL: ${MCP_SERVER_URL:-http://127.0.0.1:8000/mcp}
-      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:?MCP_ALLOWED_HOSTS must be set (e.g. api.example.com)}
-      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:?MCP_ALLOWED_ORIGINS must be set (e.g. https://app.example.com)}
+      # MCP transport & scaling configuration (internal service hostname preserves DNS-rebinding protection).
+      MCP_SERVER_URL: ${MCP_SERVER_URL:-http://backend:8000/mcp}
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-backend:8000}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-https://${DOMAIN:?DOMAIN must be set (e.g. app.example.com)}}
       MCP_STATELESS_HTTP: ${MCP_STATELESS_HTTP:-true}
       # Edge security configuration.
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
@@ -133,8 +137,8 @@ services:
       AGENT_LLM_TIMEOUT_SECONDS: ${AGENT_LLM_TIMEOUT_SECONDS:-20}
       AGENT_TURN_TIMEOUT_SECONDS: ${AGENT_TURN_TIMEOUT_SECONDS:-45}
       AGENT_CHECKPOINT_SCHEMA: ${AGENT_CHECKPOINT_SCHEMA:-langgraph_checkpoints}
-      AGENT_SECRET_ENCRYPTION_KEY: ${AGENT_SECRET_ENCRYPTION_KEY:-}
-      HIGH_VALUE_HMAC_SECRET: ${HIGH_VALUE_HMAC_SECRET:-}
+      AGENT_SECRET_ENCRYPTION_KEY: ${AGENT_SECRET_ENCRYPTION_KEY:?AGENT_SECRET_ENCRYPTION_KEY must be set (valid 32-byte url-safe base64 Fernet key)}
+      HIGH_VALUE_HMAC_SECRET: ${HIGH_VALUE_HMAC_SECRET:?HIGH_VALUE_HMAC_SECRET must be set (at least 32 characters)}
       HIGH_VALUE_HMAC_PREVIOUS_SECRET: ${HIGH_VALUE_HMAC_PREVIOUS_SECRET:-}
     networks:
       - twiggy_internal
@@ -163,15 +167,61 @@ services:
           cpus: "1.0"
           memory: 768M
 
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      NEXT_TELEMETRY_DISABLED: "1"
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+      # Server-only BFF configuration (never prefixed with NEXT_PUBLIC_).
+      BACKEND_API_URL: http://backend:8000
+      APP_ORIGIN: https://${DOMAIN:?DOMAIN must be set (e.g. app.example.com)}
+      SESSION_COOKIE_SECRET: ${SESSION_COOKIE_SECRET:?SESSION_COOKIE_SECRET must be set (at least 32 characters)}
+    networks:
+      - twiggy_internal
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.status < 500 ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /app/.next/cache:rw,noexec,nosuid,size=64m,uid=10001,gid=10001
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
   proxy:
     image: caddy:2.9-alpine
     restart: unless-stopped
     stop_grace_period: 15s
     depends_on:
-      backend:
+      web:
         condition: service_healthy
     environment:
-      DOMAIN: ${DOMAIN:?DOMAIN must be set (e.g. api.example.com)}
+      DOMAIN: ${DOMAIN:?DOMAIN must be set (e.g. app.example.com)}
       ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL must be set for TLS certificate management}
     ports:
       - "80:80"

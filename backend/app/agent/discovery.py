@@ -108,7 +108,11 @@ def resolve_effective_constraints(
             "Jain-friendly and allergen exclusions are enforced separately."
         )
 
-    city = intent.city or (str(profile["city"]).strip() if profile and profile.get("city") else None)
+    # Preserve profile-city default for ordinary discovery requests,
+    # but do not inject profile city when searching by an explicit restaurant name.
+    city = intent.city
+    if city is None and not intent.restaurant_query and profile and profile.get("city"):
+        city = str(profile["city"]).strip() or None
 
     min_spice: int | None = None
     max_spice: int | None = None
@@ -289,3 +293,45 @@ def format_menu_response(
     for note in constraints.notes:
         parts.append(note)
     return "\n\n".join(parts)
+
+
+def format_dish_info_response(
+    dish: Mapping[str, Any],
+    *,
+    restaurant: Mapping[str, Any] | None = None,
+) -> str:
+    """Format strictly grounded read-only details for one verified dish from `menu_results`."""
+    safe_name = neutralize_untrusted_text(str(dish.get("name") or dish.get("id") or "Dish"))
+    dish_id = neutralize_untrusted_text(str(dish.get("id") or ""))
+    header = f"{safe_name} ({dish_id})" if dish_id else safe_name
+    if restaurant and restaurant.get("name"):
+        safe_rest = neutralize_untrusted_text(str(restaurant["name"]))
+        header = f"{header} at {safe_rest}"
+
+    details: list[str] = []
+    price = dish.get("price")
+    if isinstance(price, (int, float)):
+        details.append(f"Price: ₹{float(price):.2f}")
+    veg_type = dish.get("veg_type")
+    if veg_type:
+        details.append(f"Type: {neutralize_untrusted_text(str(veg_type))}")
+    jain = dish.get("jain_friendly")
+    if isinstance(jain, bool):
+        details.append(f"Jain-friendly: {'Yes' if jain else 'No'}")
+    spice = dish.get("spice_level")
+    if isinstance(spice, int):
+        details.append(f"Spice level: {spice}/5")
+    prep = dish.get("prep_minutes")
+    if isinstance(prep, int):
+        details.append(f"Prep time: {prep} min")
+    allergens = list(dish.get("allergens") or [])
+    if allergens:
+        safe_allergens = ", ".join(neutralize_untrusted_text(str(a)) for a in allergens)
+        details.append(f"Listed allergens: {safe_allergens}")
+    else:
+        details.append("Listed allergens: none listed (not guaranteed allergen-free)")
+
+    if jain is True:
+        details.append("Note: Jain-friendly and allergen exclusions are separate checks.")
+
+    return f"{header}\n" + "\n".join(f"- {line}" for line in details)

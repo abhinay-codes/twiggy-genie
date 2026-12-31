@@ -1,12 +1,17 @@
-# Twiggy Genie — Production Caddy Reverse Proxy Configuration (TLS / HSTS / MCP)
+# Twiggy Genie — Production Caddy Reverse Proxy Configuration (TLS / HSTS / Next.js BFF)
 #
 # Usage:
-#   Set DOMAIN (e.g. api.example.com) and ACME_EMAIL in your deployment environment.
+#   Set DOMAIN (e.g. app.example.com) and ACME_EMAIL in your deployment environment.
 #   Caddy automatically provisions/renews TLS certificates via Let's Encrypt
 #   and redirects HTTP (80) -> HTTPS (443).
 #
 #   For manual certificates (no ACME), replace the site block's TLS setting with:
 #       tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem
+#
+#   Routing boundary:
+#     - Browser traffic (pages and `/api/*`) -> Next.js `web:3000` (BFF).
+#     - Next.js BFF -> internal FastAPI `backend:8000` over `twiggy_internal`.
+#     - FastAPI `/mcp`, `/metrics`, and OpenAPI docs are NOT exposed publicly.
 #
 #   NOTE: Do NOT deploy with placeholder domains or commit private keys/certs.
 
@@ -29,6 +34,7 @@
 	}
 
 	# TLS-terminating proxy security headers (HSTS ONLY emitted here, never on plain HTTP dev).
+	# Next.js emits Content-Security-Policy and Permissions-Policy per app configuration.
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
@@ -37,17 +43,22 @@
 		-Server
 	}
 
-	# Remote MCP Streamable HTTP endpoint:
-	# Disable response buffering so SSE streams work cleanly and preserve all auth/session headers.
-	@mcp path /mcp
-	handle @mcp {
-		reverse_proxy backend:8000 {
-			flush_interval -1
+	# Explicitly block internal-only FastAPI/MCP/observability/docs paths at the public edge.
+	@internal_only path /mcp /mcp/* /metrics /metrics/* /docs /docs/* /redoc /redoc/* /openapi.json
+	handle @internal_only {
+		respond "Not found" 404
+	}
+
+	# Non-streaming AI chat BFF endpoint:
+	# Timeout ladder: LangGraph turn (45s) < BFF (60s) < browser (65s) < proxy (75s header / 90s I/O).
+	@chat path /api/chat
+	handle @chat {
+		reverse_proxy web:3000 {
 			transport http {
 				dial_timeout 5s
-				response_header_timeout 60s
-				read_timeout 120s
-				write_timeout 120s
+				response_header_timeout 75s
+				read_timeout 90s
+				write_timeout 90s
 			}
 			header_up Host {host}
 			header_up X-Real-IP {remote_host}
@@ -56,14 +67,14 @@
 		}
 	}
 
-	# Standard REST API & health endpoints (internal backend port is never published publicly).
+	# Public Next.js App Router pages & BFF `/api/*` routes (internal ports are never published).
 	handle {
-		reverse_proxy backend:8000 {
+		reverse_proxy web:3000 {
 			transport http {
 				dial_timeout 5s
-				response_header_timeout 30s
-				read_timeout 60s
-				write_timeout 60s
+				response_header_timeout 45s
+				read_timeout 75s
+				write_timeout 75s
 			}
 			header_up Host {host}
 			header_up X-Real-IP {remote_host}

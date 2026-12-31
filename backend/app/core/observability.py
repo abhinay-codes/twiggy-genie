@@ -84,6 +84,7 @@ ALLOWED_MCP_OUTCOMES: frozenset[str] = frozenset({"ok", "error", "timeout", "aut
 ALLOWED_RATE_LIMIT_OUTCOMES: frozenset[str] = frozenset({"allowed", "limited", "error"})
 ALLOWED_SQL_OPS: frozenset[str] = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE", "OTHER"})
 ALLOWED_TIMEOUT_COMPONENTS: frozenset[str] = frozenset({"chat", "llm", "mcp", "db"})
+ALLOWED_READINESS_DEPS: frozenset[str] = frozenset({"database", "redis", "other"})
 ALLOWED_TOKEN_KINDS: frozenset[str] = frozenset({"input", "output", "total"})
 ALLOWED_AGENT_NODES: frozenset[str] = frozenset(
     {
@@ -91,6 +92,7 @@ ALLOWED_AGENT_NODES: frozenset[str] = frozenset(
         "classify_request",
         "discover_restaurants",
         "discover_menu",
+        "dish_info",
         "view_cart",
         "add_to_cart",
         "update_quantity",
@@ -365,6 +367,7 @@ class MetricsRegistry:
         self._agent_node_duration_count: dict[str, int] = {}
         self._agent_node_errors: dict[str, int] = {}
         self._timeouts_total: dict[str, int] = {}
+        self._readiness_failures: dict[str, int] = {}
 
     def _bound_route(self, raw_route: str) -> str:
         route = _sanitize_route_template(raw_route) if raw_route not in ("_unmatched", "_other") else raw_route
@@ -516,6 +519,13 @@ class MetricsRegistry:
         with self._lock:
             self._timeouts_total[safe_comp] = self._timeouts_total.get(safe_comp, 0) + 1
 
+    def record_readiness_failure(self, *, dependency: str) -> None:
+        safe_dep = dependency if dependency in ALLOWED_READINESS_DEPS else "other"
+        with self._lock:
+            self._readiness_failures[safe_dep] = (
+                self._readiness_failures.get(safe_dep, 0) + 1
+            )
+
     def render_prometheus(self) -> str:
         """Render all tracked metrics in Prometheus text exposition format `0.0.4`."""
         lines: list[str] = [
@@ -646,6 +656,12 @@ class MetricsRegistry:
                 for comp, cnt in sorted(self._timeouts_total.items()):
                     lines.append(f'twiggy_timeouts_total{{component="{comp}"}} {cnt}')
 
+            if self._readiness_failures:
+                lines.append("# HELP twiggy_readiness_failures_total Readiness probe dependency failures.")
+                lines.append("# TYPE twiggy_readiness_failures_total counter")
+                for dep, cnt in sorted(self._readiness_failures.items()):
+                    lines.append(f'twiggy_readiness_failures_total{{dependency="{dep}"}} {cnt}')
+
         return "\n".join(lines) + "\n"
 
     def reset(self) -> None:
@@ -674,6 +690,7 @@ class MetricsRegistry:
             self._agent_node_duration_count.clear()
             self._agent_node_errors.clear()
             self._timeouts_total.clear()
+            self._readiness_failures.clear()
 
 
 _default_metrics_registry = MetricsRegistry()

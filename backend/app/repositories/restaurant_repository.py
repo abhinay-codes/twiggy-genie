@@ -76,6 +76,8 @@ def list_restaurants(
 
     total_stmt = select(func.count(Restaurant.id)).where(*filters)
     total = int(session.scalar(total_stmt) or 0)
+    if total == 0 or offset >= total:
+        return [], total
 
     sort_col = SORT_COLUMNS[sort_by]
     order_expr = sort_col.asc() if sort_order == "asc" else sort_col.desc()

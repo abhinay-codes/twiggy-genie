@@ -178,10 +178,121 @@ def test_settings_provisioning_gates_default_fail_closed(
     assert explicit_on.legacy_profile_create_enabled is True
 
 
+def test_f82_production_secret_validation_fail_fast_and_secret_free_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from cryptography.fernet import Fernet
+
+    valid_hmac = "V" * 40
+    valid_prev_hmac = "P" * 40
+    valid_fernet = Fernet.generate_key().decode("ascii")
+    placeholder_hmac = "REPLACE_WITH_A_RANDOM_SECRET_VALUE_32_CHARS"
+
+    # Development & testing remain compatible when optional secrets are omitted.
+    monkeypatch.delenv("HIGH_VALUE_HMAC_SECRET", raising=False)
+    monkeypatch.delenv("HIGH_VALUE_HMAC_PREVIOUS_SECRET", raising=False)
+    monkeypatch.delenv("AGENT_SECRET_ENCRYPTION_KEY", raising=False)
+    _make_settings_with(monkeypatch, APP_ENV="development").validate_production_secrets()
+    _make_settings_with(monkeypatch, APP_ENV="testing").validate_production_secrets()
+
+    # Missing both mandatory secrets in production raises secret-free error.
+    prod_missing = _make_settings_with(monkeypatch, APP_ENV="production")
+    with pytest.raises(ValueError) as exc_info:
+        prod_missing.validate_production_secrets()
+    msg = str(exc_info.value)
+    assert "HIGH_VALUE_HMAC_SECRET" in msg
+    assert "AGENT_SECRET_ENCRYPTION_KEY" in msg
+
+    # Empty string values treated as missing and fail closed.
+    prod_empty = _make_settings_with(
+        monkeypatch,
+        APP_ENV="production",
+        HIGH_VALUE_HMAC_SECRET="   ",
+        AGENT_SECRET_ENCRYPTION_KEY="   ",
+    )
+    with pytest.raises(ValueError) as exc_empty:
+        prod_empty.validate_production_secrets()
+    assert "HIGH_VALUE_HMAC_SECRET" in str(exc_empty.value)
+    assert "AGENT_SECRET_ENCRYPTION_KEY" in str(exc_empty.value)
+
+    # Placeholder HMAC and previous HMAC secrets rejected without leaking values.
+    prod_placeholder = _make_settings_with(
+        monkeypatch,
+        APP_ENV="production",
+        HIGH_VALUE_HMAC_SECRET=placeholder_hmac,
+        HIGH_VALUE_HMAC_PREVIOUS_SECRET=placeholder_hmac,
+        AGENT_SECRET_ENCRYPTION_KEY=valid_fernet,
+    )
+    with pytest.raises(ValueError) as exc_ph:
+        prod_placeholder.validate_production_secrets()
+    ph_msg = str(exc_ph.value)
+    assert "HIGH_VALUE_HMAC_SECRET" in ph_msg
+    assert "HIGH_VALUE_HMAC_PREVIOUS_SECRET" in ph_msg
+    assert placeholder_hmac not in ph_msg
+
+    # Invalid (non-Fernet) encryption key rejected without echoing the bad value.
+    bad_fernet = "not-a-valid-fernet-key-value-12345"
+    with pytest.raises(ValidationError) as exc_bad_key:
+        _make_settings_with(
+            monkeypatch,
+            APP_ENV="production",
+            HIGH_VALUE_HMAC_SECRET=valid_hmac,
+            AGENT_SECRET_ENCRYPTION_KEY=bad_fernet,
+        )
+    assert "AGENT_SECRET_ENCRYPTION_KEY" in str(exc_bad_key.value)
+    assert bad_fernet not in str(exc_bad_key.value)
+
+    # Missing AGENT_SECRET_ENCRYPTION_KEY alone still fails closed.
+    monkeypatch.delenv("AGENT_SECRET_ENCRYPTION_KEY", raising=False)
+    prod_no_key = _make_settings_with(
+        monkeypatch,
+        APP_ENV="production",
+        HIGH_VALUE_HMAC_SECRET=valid_hmac,
+    )
+    with pytest.raises(ValueError, match="AGENT_SECRET_ENCRYPTION_KEY"):
+        prod_no_key.validate_production_secrets()
+
+    # Valid production configuration (including rotation secret) succeeds cleanly.
+    prod_valid = _make_settings_with(
+        monkeypatch,
+        APP_ENV="production",
+        HIGH_VALUE_HMAC_SECRET=valid_hmac,
+        HIGH_VALUE_HMAC_PREVIOUS_SECRET=valid_prev_hmac,
+        AGENT_SECRET_ENCRYPTION_KEY=valid_fernet,
+    )
+    prod_valid.validate_production_secrets()
+
+    # FastAPI lifespan fails fast before serving traffic when secrets are absent.
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.delenv("HIGH_VALUE_HMAC_SECRET", raising=False)
+    monkeypatch.delenv("AGENT_SECRET_ENCRYPTION_KEY", raising=False)
+    get_settings.cache_clear()
+    try:
+        application = create_app()
+        # Production disables interactive docs and OpenAPI schema by default.
+        assert application.docs_url is None
+        assert application.redoc_url is None
+        assert application.openapi_url is None
+        with caplog.at_level("DEBUG"):
+            with pytest.raises(ValueError, match="HIGH_VALUE_HMAC_SECRET"):
+                with TestClient(application):
+                    pass
+        assert valid_hmac not in caplog.text
+        assert valid_prev_hmac not in caplog.text
+        assert valid_fernet not in caplog.text
+    finally:
+        get_settings.cache_clear()
+
+
 def test_production_blocks_eval_token_and_legacy_profile_without_db_writes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from cryptography.fernet import Fernet
+
     monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("HIGH_VALUE_HMAC_SECRET", "H" * 40)
+    monkeypatch.setenv("AGENT_SECRET_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
     monkeypatch.delenv("ENABLE_EVAL_TOKEN_ENDPOINT", raising=False)
     monkeypatch.delenv("ENABLE_LEGACY_PROFILE_CREATE", raising=False)
     get_settings.cache_clear()

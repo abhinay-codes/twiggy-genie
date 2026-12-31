@@ -35,6 +35,7 @@ WorkflowStatus = Literal[
 IntentType = Literal[
     "discover_restaurants",
     "browse_menu",
+    "dish_info",
     "add_to_cart",
     "view_cart",
     "checkout",
@@ -63,6 +64,7 @@ INTENT_TYPES: frozenset[str] = frozenset(
     {
         "discover_restaurants",
         "browse_menu",
+        "dish_info",
         "add_to_cart",
         "view_cart",
         "checkout",
