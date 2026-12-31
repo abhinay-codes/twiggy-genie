@@ -6,7 +6,7 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 
 from app import models  # noqa: F401 — ensure all 13 models register on Base.metadata
-from app.core.config import get_settings
+from app.core.config import get_settings, normalize_database_url
 from app.models.base import Base
 
 config = context.config
@@ -21,8 +21,8 @@ def _get_database_url() -> str:
     """Resolve database URL from Alembic `-x` override or centralized Settings."""
     cli_url = context.get_x_argument(as_dictionary=True).get("db_url")
     if cli_url:
-        return cli_url
-    return get_settings().database_url
+        return normalize_database_url(cli_url)
+    return normalize_database_url(get_settings().database_url)
 
 
 def run_migrations_offline() -> None:

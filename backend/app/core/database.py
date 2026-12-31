@@ -10,7 +10,7 @@ from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, normalize_database_url
 from app.core.observability import get_metrics_registry
 
 logger = logging.getLogger(__name__)
@@ -76,14 +76,15 @@ def create_db_engine(
     echo: bool = False,
 ) -> Engine:
     """Create a configured SQLAlchemy 2.x engine with timeouts and slow-query observability."""
+    normalized_url = normalize_database_url(database_url)
     connect_args: dict[str, object] = {}
-    if database_url.startswith("postgresql"):
+    if normalized_url.startswith("postgresql"):
         connect_args = {
             "connect_timeout": int(connect_timeout_seconds),
             "options": f"-c statement_timeout={int(statement_timeout_ms)}",
         }
     engine = create_engine(
-        database_url,
+        normalized_url,
         pool_pre_ping=True,
         pool_size=pool_size,
         max_overflow=max_overflow,

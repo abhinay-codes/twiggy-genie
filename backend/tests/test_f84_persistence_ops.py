@@ -304,6 +304,50 @@ def test_backup_restore_scripts_and_compose_auto_setup_gate() -> None:
     assert b_env["CHECKPOINTER_AUTO_SETUP"] == "${CHECKPOINTER_AUTO_SETUP:-false}"
 
 
+def test_postgres_url_normalization_selects_psycopg3_and_preserves_ssl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agent.config import to_psycopg_dsn
+    from app.core.config import normalize_database_url
+    from app.core.database import create_db_engine
+
+    # Bare Neon-style postgresql:// and legacy postgres:// rewrite to Psycopg 3 preserving query params.
+    bare_pg = "postgresql://user:placeholder@ep-demo.aws.neon.tech/twiggy_genie?sslmode=require&channel_binding=require"
+    legacy_pg = "postgres://user:placeholder@ep-demo.aws.neon.tech/twiggy_genie?sslmode=require"
+    explicit_pg = "postgresql+psycopg://user:placeholder@127.0.0.1:5432/twiggy_genie?sslmode=require"
+
+    norm_bare = normalize_database_url(bare_pg)
+    assert norm_bare.startswith("postgresql+psycopg://")
+    assert "sslmode=require&channel_binding=require" in norm_bare
+    assert to_psycopg_dsn(norm_bare) == bare_pg
+
+    norm_legacy = normalize_database_url(legacy_pg)
+    assert norm_legacy.startswith("postgresql+psycopg://")
+    assert "sslmode=require" in norm_legacy
+
+    assert normalize_database_url(explicit_pg) == explicit_pg
+    assert normalize_database_url("sqlite:///:memory:") == "sqlite:///:memory:"
+
+    # Settings normalizes DATABASE_URL automatically on load.
+    cfg = _make_settings(monkeypatch, DATABASE_URL=bare_pg)
+    assert cfg.database_url == norm_bare
+
+    # create_db_engine selects dialect `postgresql` + driver `psycopg` (never `psycopg2`)
+    # and attaches connect/statement timeouts for both postgresql:// and postgres:// inputs.
+    for raw_url in (bare_pg, legacy_pg, explicit_pg):
+        eng = create_db_engine(
+            raw_url,
+            connect_timeout_seconds=15,
+            statement_timeout_ms=25000,
+        )
+        try:
+            assert eng.dialect.name == "postgresql"
+            assert eng.dialect.driver == "psycopg"
+            assert eng.url.drivername == "postgresql+psycopg"
+        finally:
+            eng.dispose()
+
+
 def test_existing_checkpoint_tables_skips_non_pg_and_rolls_back_on_error() -> None:
     non_pg_session = MagicMock()
     non_pg_bind = MagicMock()

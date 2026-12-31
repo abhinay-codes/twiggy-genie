@@ -43,6 +43,21 @@ def _is_placeholder_secret(raw: str) -> bool:
     return any(marker in lowered for marker in _PLACEHOLDER_SECRET_MARKERS)
 
 
+def normalize_database_url(database_url: str) -> str:
+    """Normalize bare PostgreSQL URLs to explicitly select Psycopg 3 (`postgresql+psycopg://`).
+
+    - Rewrites `postgres://...` and `postgresql://...` to `postgresql+psycopg://...`.
+    - Leaves explicit dialects (e.g. `postgresql+psycopg://`, `sqlite://`) intact.
+    - Preserves host, port, database, credentials, and query params (e.g. `sslmode=require`).
+    """
+    cleaned = database_url.strip()
+    if cleaned.startswith("postgres://"):
+        return "postgresql+psycopg://" + cleaned.removeprefix("postgres://")
+    if cleaned.startswith("postgresql://"):
+        return "postgresql+psycopg://" + cleaned.removeprefix("postgresql://")
+    return cleaned
+
+
 def _parse_str_list(value: object) -> list[str]:
     if isinstance(value, str):
         raw = value.strip()
@@ -176,7 +191,7 @@ class Settings(BaseSettings):
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("DATABASE_URL must not be empty.")
-        return cleaned
+        return normalize_database_url(cleaned)
 
     @field_validator("gemini_model")
     @classmethod
